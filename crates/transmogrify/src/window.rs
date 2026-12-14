@@ -1,0 +1,1072 @@
+//! The main window: a Voice view with the live indicator, transcript,
+//! levels and typed speech, and a Presets view with the saved voices.
+
+use std::cell::{Cell, RefCell};
+use std::f64::consts::TAU;
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use transmogrify_core::audio::{AudioConfig, AudioEngine, LinkState, OutputSource};
+use transmogrify_core::models::{models_dir, stt_installed};
+use transmogrify_core::osc::{OscCommand, OscServer, OscStatus};
+use transmogrify_core::pipeline::{Pipeline, PipelineEvent, VoiceSelection};
+use transmogrify_core::presets::{Preset, PresetStore};
+use transmogrify_core::settings::Settings;
+use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
+
+use crate::i18n::tr;
+use crate::{downloads, new_voice, preferences, presets_view, tour};
+
+const RING_SIZE: i32 = 208;
+const AVATAR_SIZE: i32 = 144;
+/// Adwaita's yellow: the passthrough (real voice) colour.
+const PASSTHROUGH_RGB: (f64, f64, f64) = (0.898, 0.647, 0.039);
+/// Adwaita's blue: a transformed voice is live.
+const VOICE_RGB: (f64, f64, f64) = (0.208, 0.518, 0.894);
+
+const CSS: &str = "
+.preset-card { padding: 18px 6px 12px; }
+.preset-card.active { box-shadow: inset 0 0 0 2px @accent_bg_color; }
+";
+
+/// Whether the transformed voice can be used.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VoiceStatus {
+    /// Models are missing or the voice failed.
+    Unavailable,
+    /// Models are loading.
+    Loading,
+    Ready,
+}
+
+/// Everything the views share.
+pub struct State {
+    pub engine: RefCell<Option<AudioEngine>>,
+    pub pipeline: RefCell<Option<Pipeline>>,
+    pub store: PresetStore,
+    pub settings: RefCell<Settings>,
+    pub osc: RefCell<Option<OscServer>>,
+    /// VRChat reports the user muted in game.
+    game_muted: Cell<bool>,
+    /// The virtual microphone carried sound at the last check.
+    speaking: Cell<bool>,
+    quiet_ticks: Cell<u32>,
+    pub presets: RefCell<Vec<Preset>>,
+    /// Id of the active preset; `None` is the default voice.
+    pub active: RefCell<Option<String>>,
+    pub voice_status: Cell<VoiceStatus>,
+    pub source: Cell<OutputSource>,
+    /// Smoothed output level driving the ring (0.0 to 1.0).
+    ring_level: Cell<f64>,
+    /// Smoothed microphone level (0.0 to 1.0), for other views to show.
+    pub input_level: Cell<f64>,
+    muted: Cell<bool>,
+    /// The two most recent phrases and the words still being recognized.
+    previous_line: RefCell<String>,
+    current_line: RefCell<String>,
+    partial: RefCell<String>,
+    latency: Cell<Option<Duration>>,
+    pub widgets: Widgets,
+}
+
+/// The widgets that change with the state.
+pub struct Widgets {
+    pub window: adw::ApplicationWindow,
+    pub toasts: adw::ToastOverlay,
+    pub stack: adw::ViewStack,
+    pub grid: gtk::FlowBox,
+    ring: gtk::DrawingArea,
+    avatar: adw::Avatar,
+    toggle: gtk::Button,
+    mute: gtk::ToggleButton,
+    name: gtk::Label,
+    hint: gtk::Label,
+    previous: gtk::Label,
+    current: gtk::Label,
+    footer: gtk::Label,
+    banner: adw::Banner,
+    say_box: gtk::Box,
+}
+
+impl State {
+    pub fn toast(&self, message: &str) {
+        self.widgets.toasts.add_toast(adw::Toast::new(message));
+    }
+
+    pub fn active_preset(&self) -> Option<Preset> {
+        let active = self.active.borrow();
+        let id = active.as_ref()?;
+        self.presets.borrow().iter().find(|p| &p.id == id).cloned()
+    }
+
+    /// The voice settings for the active preset (or the default voice).
+    pub fn selection(&self) -> VoiceSelection {
+        let mut selection = match self.active_preset() {
+            Some(preset) => match self.store.selection(&preset) {
+                Ok(selection) => selection,
+                Err(err) => {
+                    log::warn!("preset {} is unusable: {err:#}", preset.id);
+                    default_selection()
+                }
+            },
+            None => default_selection(),
+        };
+        // Light mode: half the refinement steps for the built-in voices.
+        // (It makes little difference to cloned voices, so they keep
+        // their quality.)
+        if self.settings.borrow().light_mode && selection.model == VoiceModel::Supertonic {
+            selection.params.steps = Some(4);
+        }
+        selection
+    }
+}
+
+/// Re-applies the active voice after a setting that affects it changed.
+pub fn reapply_voice(state: &State) {
+    if let Some(pipeline) = state.pipeline.borrow().as_ref() {
+        pipeline.set_voice(state.selection());
+    }
+}
+
+pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(CSS);
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+
+    // ── Voice view ────────────────────────────────────────────────────────
+    let ring = gtk::DrawingArea::builder()
+        .content_width(RING_SIZE)
+        .content_height(RING_SIZE)
+        .build();
+    let avatar = adw::Avatar::builder()
+        .size(AVATAR_SIZE)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+    let indicator = gtk::Overlay::builder().child(&ring).build();
+    indicator.add_overlay(&avatar);
+
+    // The whole indicator is one button: it switches between the real
+    // voice and the transformed voice.
+    let toggle = gtk::Button::builder()
+        .child(&indicator)
+        .halign(gtk::Align::Center)
+        .css_classes(["flat", "circular"])
+        .action_name("win.toggle-voice")
+        .build();
+
+    let name = gtk::Label::builder().css_classes(["title-2"]).build();
+    let hint = gtk::Label::builder()
+        .css_classes(["caption", "dimmed"])
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .build();
+
+    // Transcript, like a lyrics view: the previous phrase faded, the
+    // current one bright, words still being recognized dimmed.
+    let previous = gtk::Label::builder()
+        .css_classes(["dimmed"])
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .margin_top(18)
+        .build();
+    let current = gtk::Label::builder()
+        .css_classes(["title-4"])
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .use_markup(true)
+        .build();
+
+    let input_level = level_bar();
+    let output_level = level_bar();
+    let input_row = adw::ActionRow::builder().title(tr("Microphone")).build();
+    input_row.add_suffix(&input_level);
+    let output_row = adw::ActionRow::builder()
+        .title(tr("Transmogrify Mic"))
+        .build();
+    output_row.add_suffix(&output_level);
+
+    let levels = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    levels.append(&input_row);
+    levels.append(&output_row);
+
+    let footer = gtk::Label::builder()
+        .css_classes(["caption", "dimmed", "numeric"])
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .build();
+
+    // Typed speech: Enter speaks the text with the active voice.
+    let say_entry = gtk::Entry::builder()
+        .placeholder_text(tr("Type to speak"))
+        .hexpand(true)
+        .build();
+    let say_button = gtk::Button::builder()
+        .icon_name("mail-send-symbolic")
+        .tooltip_text(tr("Speak"))
+        .css_classes(["suggested-action"])
+        .build();
+    let say_box = gtk::Box::builder().spacing(6).margin_top(6).build();
+    say_box.append(&say_entry);
+    say_box.append(&say_button);
+
+    let voice_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(24)
+        .margin_bottom(18)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    voice_box.append(&toggle);
+    voice_box.append(&name);
+    voice_box.append(&hint);
+    voice_box.append(&previous);
+    voice_box.append(&current);
+    let spacer = gtk::Box::builder().vexpand(true).height_request(18).build();
+    voice_box.append(&spacer);
+    voice_box.append(&levels);
+    voice_box.append(&footer);
+    voice_box.append(&say_box);
+
+    let voice_clamp = adw::Clamp::builder()
+        .maximum_size(420)
+        .child(&voice_box)
+        .build();
+
+    // Explains why the transformed voice is not available.
+    let banner = adw::Banner::builder().build();
+    let voice_page = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    voice_page.append(&banner);
+    voice_page.append(&voice_clamp);
+
+    // Shown instead of the Voice view when PipeWire cannot be reached.
+    let retry = gtk::Button::builder()
+        .label(tr("Try Again"))
+        .halign(gtk::Align::Center)
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    let error_page = adw::StatusPage::builder()
+        .icon_name("dialog-warning-symbolic")
+        .title(tr("Audio Not Available"))
+        .child(&retry)
+        .build();
+
+    let voice_stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .build();
+    voice_stack.add_named(&voice_page, Some("live"));
+    voice_stack.add_named(&error_page, Some("error"));
+
+    // ── Presets view ──────────────────────────────────────────────────────
+    let grid = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(2)
+        .max_children_per_line(4)
+        .column_spacing(12)
+        .row_spacing(12)
+        .valign(gtk::Align::Start)
+        .margin_top(18)
+        .margin_bottom(18)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    let presets_page = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&adw::Clamp::builder().maximum_size(640).child(&grid).build())
+        .build();
+
+    let stack = adw::ViewStack::new();
+    stack.add_titled_with_icon(
+        &voice_stack,
+        Some("voice"),
+        &tr("Voice"),
+        "audio-input-microphone-symbolic",
+    );
+    stack.add_titled_with_icon(
+        &presets_page,
+        Some("presets"),
+        &tr("Presets"),
+        "view-grid-symbolic",
+    );
+
+    // ── Header bar ────────────────────────────────────────────────────────
+    let monitor = gtk::ToggleButton::builder()
+        .icon_name("audio-headphones-symbolic")
+        .tooltip_text(tr("Monitor Output"))
+        .build();
+    let mute = gtk::ToggleButton::builder()
+        .icon_name("microphone-disabled-symbolic")
+        .tooltip_text(tr("Mute"))
+        .action_name("win.toggle-mute")
+        .build();
+
+    let menu = gio::Menu::new();
+    let voices = gio::Menu::new();
+    voices.append(Some(&tr("New Voice…")), Some("win.new-voice"));
+    voices.append(Some(&tr("Import Voice…")), Some("win.import-voice"));
+    voices.append(
+        Some(&tr("Download Voice Models…")),
+        Some("win.download-models"),
+    );
+    menu.append_section(None, &voices);
+    let options = gio::Menu::new();
+    options.append(Some(&tr("Fall Back to Microphone")), Some("win.fall-back"));
+    menu.append_section(None, &options);
+    let section = gio::Menu::new();
+    section.append(Some(&tr("Preferences")), Some("win.preferences"));
+    section.append(Some(&tr("Show Welcome Tour")), Some("win.tour"));
+    section.append(Some(&tr("About Transmogrify")), Some("app.about"));
+    section.append(Some(&tr("Quit")), Some("app.quit"));
+    menu.append_section(None, &section);
+    let menu_button = gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .tooltip_text(tr("Main Menu"))
+        .primary(true)
+        .menu_model(&menu)
+        .build();
+
+    let switcher = adw::ViewSwitcher::builder()
+        .stack(&stack)
+        .policy(adw::ViewSwitcherPolicy::Wide)
+        .build();
+    let header = adw::HeaderBar::builder().title_widget(&switcher).build();
+    header.pack_start(&monitor);
+    header.pack_end(&menu_button);
+    header.pack_end(&mute);
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&stack));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&toolbar));
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title(tr("Transmogrify"))
+        .icon_name(transmogrify_core::APP_ID)
+        .default_width(460)
+        .default_height(760)
+        .width_request(360)
+        .height_request(520)
+        .content(&toasts)
+        // Closing hides the window; the virtual microphone keeps working.
+        .hide_on_close(true)
+        .build();
+
+    // Keep the application alive while the window is hidden. The hold is
+    // released when the application quits.
+    std::mem::forget(app.hold());
+
+    let store = PresetStore::open_default();
+    let state = Rc::new(State {
+        engine: RefCell::new(None),
+        pipeline: RefCell::new(None),
+        presets: RefCell::new(store.list()),
+        active: RefCell::new(store.active()),
+        store,
+        settings: RefCell::new(Settings::load()),
+        osc: RefCell::new(None),
+        game_muted: Cell::new(false),
+        speaking: Cell::new(false),
+        quiet_ticks: Cell::new(0),
+        voice_status: Cell::new(VoiceStatus::Unavailable),
+        source: Cell::new(OutputSource::Passthrough),
+        ring_level: Cell::new(0.0),
+        input_level: Cell::new(0.0),
+        muted: Cell::new(false),
+        previous_line: RefCell::default(),
+        current_line: RefCell::default(),
+        partial: RefCell::default(),
+        latency: Cell::new(None),
+        widgets: Widgets {
+            window: window.clone(),
+            toasts,
+            stack,
+            grid,
+            ring,
+            avatar,
+            toggle,
+            mute: mute.clone(),
+            name,
+            hint,
+            previous,
+            current,
+            footer,
+            banner,
+            say_box,
+        },
+    });
+
+    state.widgets.ring.set_draw_func({
+        let state = Rc::downgrade(&state);
+        move |area, cr, width, height| {
+            if let Some(state) = state.upgrade() {
+                draw_ring(area, cr, width, height, &state);
+            }
+        }
+    });
+
+    // ── Behaviour ─────────────────────────────────────────────────────────
+    let mute_action = gio::SimpleAction::new_stateful("toggle-mute", None, &false.to_variant());
+    mute_action.connect_activate({
+        let state = state.clone();
+        move |_, _| set_muted(&state, !state.muted.get())
+    });
+    window.add_action(&mute_action);
+
+    monitor.connect_toggled({
+        let state = state.clone();
+        move |button| {
+            let on = button.is_active();
+            button.set_tooltip_text(Some(&if on {
+                tr("Stop Monitoring")
+            } else {
+                tr("Monitor Output")
+            }));
+            if let Some(engine) = state.engine.borrow().as_ref() {
+                engine.set_monitoring(on);
+            }
+        }
+    });
+
+    let voice_action = gio::SimpleAction::new("toggle-voice", None);
+    voice_action.connect_activate({
+        let state = state.clone();
+        move |_, _| {
+            let next = match state.source.get() {
+                OutputSource::Passthrough if state.voice_status.get() == VoiceStatus::Ready => {
+                    OutputSource::Voice
+                }
+                _ => OutputSource::Passthrough,
+            };
+            set_source(&state, next);
+            refresh(&state);
+        }
+    });
+    window.add_action(&voice_action);
+
+    let new_voice_action = gio::SimpleAction::new("new-voice", None);
+    new_voice_action.connect_activate({
+        let state = state.clone();
+        move |_, _| new_voice::present(&state)
+    });
+    window.add_action(&new_voice_action);
+    presets_view::install_actions(&state);
+
+    let download_action = gio::SimpleAction::new("download-models", None);
+    download_action.connect_activate({
+        let state = state.clone();
+        move |_, _| downloads::present(&state)
+    });
+    window.add_action(&download_action);
+    state
+        .widgets
+        .banner
+        .set_action_name(Some("win.download-models"));
+
+    let tour_action = gio::SimpleAction::new("tour", None);
+    tour_action.connect_activate({
+        let state = state.clone();
+        move |_, _| tour::present(&state)
+    });
+    window.add_action(&tour_action);
+
+    let preferences_action = gio::SimpleAction::new("preferences", None);
+    preferences_action.connect_activate({
+        let state = state.clone();
+        move |_, _| preferences::present(&state)
+    });
+    window.add_action(&preferences_action);
+
+    let fall_back = state.settings.borrow().fall_back_to_microphone;
+    let fall_back_action =
+        gio::SimpleAction::new_stateful("fall-back", None, &fall_back.to_variant());
+    fall_back_action.connect_activate({
+        let state = state.clone();
+        move |action, _| {
+            let on = !state.settings.borrow().fall_back_to_microphone;
+            state.settings.borrow_mut().fall_back_to_microphone = on;
+            state.settings.borrow().save();
+            action.set_state(&on.to_variant());
+        }
+    });
+    window.add_action(&fall_back_action);
+
+    let say = {
+        let state = state.clone();
+        let entry = say_entry.clone();
+        move || {
+            let text = entry.text();
+            if !text.trim().is_empty() && state.pipeline.borrow().is_some() {
+                say(&state, &text);
+                entry.set_text("");
+            }
+        }
+    };
+    say_entry.connect_activate({
+        let say = say.clone();
+        move |_| say()
+    });
+    say_button.connect_clicked(move |_| say());
+
+    let start_audio = {
+        let state = state.clone();
+        let voice_stack = voice_stack.clone();
+        let error_page = error_page.clone();
+        let monitor = monitor.clone();
+        move || {
+            // Stop the old workers before their audio queues go away.
+            state.pipeline.replace(None);
+            match AudioEngine::start(audio_config(&state.settings.borrow())) {
+                Ok(engine) => {
+                    engine.set_muted(state.muted.get() || state.game_muted.get());
+                    engine.set_monitoring(monitor.is_active());
+                    start_pipeline(&state, &engine);
+                    state.engine.replace(Some(engine));
+                    set_source(&state, OutputSource::Passthrough);
+                    voice_stack.set_visible_child_name("live");
+                }
+                Err(err) => {
+                    log::error!("could not start audio: {err:#}");
+                    state.engine.replace(None);
+                    error_page
+                        .set_description(Some(&glib::markup_escape_text(&format!("{err:#}"))));
+                    voice_stack.set_visible_child_name("error");
+                }
+            }
+            refresh(&state);
+        }
+    };
+    start_audio();
+    retry.connect_clicked({
+        let start_audio = start_audio.clone();
+        move |_| start_audio()
+    });
+    let restart_action = gio::SimpleAction::new("restart-audio", None);
+    restart_action.connect_activate({
+        let start_audio = start_audio.clone();
+        move |_, _| start_audio()
+    });
+    window.add_action(&restart_action);
+    presets_view::rebuild(&state);
+    start_osc(&state);
+    if !state.settings.borrow().tour_done {
+        // Wait until the window is on screen before showing the tour.
+        glib::idle_add_local_once({
+            let state = state.clone();
+            move || tour::present(&state)
+        });
+    }
+
+    // Stop audio (and remove the virtual microphone) when the app quits.
+    app.connect_shutdown({
+        let state = state.clone();
+        move |_| {
+            state.osc.replace(None);
+            state.pipeline.replace(None);
+            state.engine.replace(None);
+        }
+    });
+
+    // Refresh the meters, the ring and the transcript 30 times a second.
+    glib::timeout_add_local(Duration::from_millis(33), {
+        let state = state.clone();
+        let window = window.downgrade();
+        let app = app.downgrade();
+        move || {
+            let Some(window) = window.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+
+            if handle_pipeline_events(&state, app.upgrade().as_ref()) {
+                refresh(&state);
+            }
+            handle_osc_commands(&state);
+
+            let engine = state.engine.borrow();
+            let Some(engine) = engine.as_ref() else {
+                return glib::ControlFlow::Continue;
+            };
+            let input = meter_value(engine.take_input_peak());
+            let output = meter_value(engine.take_output_peak());
+            input_level.set_value(decay(input_level.value(), input));
+            state.input_level.set(input_level.value());
+            output_level.set_value(decay(output_level.value(), output));
+            state.ring_level.set(decay(state.ring_level.get(), output));
+
+            // Tell OSC listeners when the microphone starts and stops
+            // carrying sound (about a third of a second of quiet ends it).
+            let audible = output > 0.2;
+            state.quiet_ticks.set(if audible {
+                0
+            } else {
+                state.quiet_ticks.get() + 1
+            });
+            let speaking = audible || (state.speaking.get() && state.quiet_ticks.get() < 10);
+            if speaking != state.speaking.replace(speaking) {
+                if let Some(osc) = state.osc.borrow().as_ref() {
+                    osc.send(&OscStatus::Speaking(speaking));
+                }
+            }
+
+            // Skip redraws nobody can see.
+            if window.is_visible() {
+                state.widgets.ring.queue_draw();
+                state.widgets.footer.set_label(&footer_text(&state, engine));
+            }
+            glib::ControlFlow::Continue
+        }
+    });
+
+    window
+}
+
+/// Starts speech recognition and the voice backend if the speech model is
+/// installed; otherwise explains what is missing.
+fn start_pipeline(state: &State, engine: &AudioEngine) {
+    state.voice_status.set(VoiceStatus::Unavailable);
+    let banner = &state.widgets.banner;
+    let root = models_dir();
+    if !stt_installed(&root) {
+        log::warn!("voice unavailable: no speech model in {}", root.display());
+        banner.set_title(&tr("Voice models are not installed yet"));
+        banner.set_button_label(Some(&tr("Download…")));
+        banner.set_revealed(true);
+        return;
+    }
+    let Some(io) = engine.take_pipeline_io() else {
+        return;
+    };
+    match Pipeline::start(io, &root, state.selection()) {
+        Ok(pipeline) => {
+            state.pipeline.replace(Some(pipeline));
+            state.voice_status.set(VoiceStatus::Loading);
+            banner.set_revealed(false);
+        }
+        Err(err) => {
+            log::error!("could not start the voice pipeline: {err:#}");
+            banner.set_title(&tr("The voice could not be started"));
+            banner.set_button_label(None);
+            banner.set_revealed(true);
+        }
+    }
+}
+
+/// Applies pipeline events to the state. Returns true if anything changed.
+fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool {
+    let mut changed = false;
+    let mut failed = None;
+    let mut lost_voice = false;
+    if let Some(pipeline) = state.pipeline.borrow().as_ref() {
+        while let Some(event) = pipeline.poll_event() {
+            changed = true;
+            match event {
+                PipelineEvent::Ready => {}
+                PipelineEvent::VoiceReady => state.voice_status.set(VoiceStatus::Ready),
+                PipelineEvent::VoiceFailed(message) => {
+                    log::warn!("voice unavailable: {message}");
+                    state.voice_status.set(VoiceStatus::Unavailable);
+                    lost_voice = true;
+                    state.toast(&tr(
+                        "This voice’s model is not installed. Download it from the menu",
+                    ));
+                }
+                PipelineEvent::Partial(text) => {
+                    state.partial.replace(text);
+                }
+                PipelineEvent::Committed(text) => {
+                    osc_send(state, OscStatus::Transcript(text.clone()));
+                    let finished = state.current_line.replace(text);
+                    state.previous_line.replace(finished);
+                    state.partial.borrow_mut().clear();
+                }
+                PipelineEvent::Spoke { latency, .. } => state.latency.set(Some(latency)),
+                PipelineEvent::Preview(samples) => {
+                    if let Some(engine) = state.engine.borrow().as_ref() {
+                        engine.play_preview(&samples);
+                    }
+                }
+                PipelineEvent::Failed(message) => {
+                    failed = Some(message);
+                    lost_voice = true;
+                }
+            }
+        }
+    }
+
+    if lost_voice && state.source.get() == OutputSource::Voice {
+        let fall_back = state.settings.borrow().fall_back_to_microphone;
+        let notification = if fall_back {
+            set_source(state, OutputSource::Passthrough);
+            let notification = gio::Notification::new(&tr("Switched to Real Voice"));
+            notification.set_body(Some(&tr(
+                "The voice stopped working, so your real voice is live",
+            )));
+            notification
+        } else {
+            // The virtual microphone goes silent rather than exposing the
+            // real voice without being asked to.
+            let notification = gio::Notification::new(&tr("Voice Output Paused"));
+            notification.set_body(Some(&tr(
+                "The voice stopped working, so the microphone is silent",
+            )));
+            notification
+        };
+        if let Some(app) = app {
+            app.send_notification(Some("voice-failed"), &notification);
+        }
+    }
+    if let Some(message) = failed {
+        log::error!("voice pipeline failed: {message}");
+        state.pipeline.replace(None);
+        state.voice_status.set(VoiceStatus::Unavailable);
+    }
+    changed
+}
+
+/// Mutes or unmutes the virtual microphone.
+pub fn set_muted(state: &State, muted: bool) {
+    state.muted.set(muted);
+    if let Some(action) = state.widgets.window.lookup_action("toggle-mute") {
+        if let Some(action) = action.downcast_ref::<gio::SimpleAction>() {
+            action.set_state(&muted.to_variant());
+        }
+    }
+    state
+        .widgets
+        .mute
+        .set_tooltip_text(Some(&if muted { tr("Unmute") } else { tr("Mute") }));
+    apply_mute(state);
+    osc_send(state, OscStatus::Muted(muted));
+    state.widgets.ring.queue_draw();
+}
+
+/// The microphone is silent if the user muted it here or, with the VRChat
+/// profile, in the game.
+fn apply_mute(state: &State) {
+    if let Some(engine) = state.engine.borrow().as_ref() {
+        engine.set_muted(state.muted.get() || state.game_muted.get());
+    }
+}
+
+/// (Re)starts OSC with the current settings.
+pub fn start_osc(state: &State) {
+    state.osc.replace(None);
+    state.game_muted.set(false);
+    apply_mute(state);
+    let settings = state.settings.borrow().osc.clone();
+    if !settings.enabled {
+        return;
+    }
+    match OscServer::start(settings) {
+        Ok(server) => {
+            state.osc.replace(Some(server));
+        }
+        Err(err) => {
+            log::warn!("OSC unavailable: {err:#}");
+            state.toast(&tr(
+                "OSC could not start: its port is in use by another program",
+            ));
+        }
+    }
+}
+
+fn osc_send(state: &State, status: OscStatus) {
+    if let Some(osc) = state.osc.borrow().as_ref() {
+        osc.send(&status);
+    }
+}
+
+/// Carries out what other programs asked for over OSC.
+fn handle_osc_commands(state: &State) {
+    let mut commands = Vec::new();
+    if let Some(osc) = state.osc.borrow().as_ref() {
+        while let Some(command) = osc.poll_command() {
+            commands.push(command);
+        }
+    }
+    for command in commands {
+        match command {
+            OscCommand::PresetIndex(0) => activate_preset(state, None),
+            OscCommand::PresetIndex(index) => {
+                let id = state.presets.borrow().get(index - 1).map(|p| p.id.clone());
+                if let Some(id) = id {
+                    activate_preset(state, Some(&id));
+                }
+            }
+            OscCommand::PresetName(name) => {
+                let wanted = name.to_lowercase();
+                let id = state
+                    .presets
+                    .borrow()
+                    .iter()
+                    .find(|p| p.name.to_lowercase() == wanted)
+                    .map(|p| p.id.clone());
+                if let Some(id) = id {
+                    activate_preset(state, Some(&id));
+                }
+            }
+            OscCommand::Mute(muted) => set_muted(state, muted.unwrap_or(!state.muted.get())),
+            OscCommand::UseVoice(voice) => {
+                let voice = voice.unwrap_or(state.source.get() == OutputSource::Passthrough);
+                let ready = state.voice_status.get() == VoiceStatus::Ready;
+                set_source(
+                    state,
+                    if voice && ready {
+                        OutputSource::Voice
+                    } else {
+                        OutputSource::Passthrough
+                    },
+                );
+                refresh(state);
+            }
+            OscCommand::Say(text) => say(state, &text),
+            OscCommand::GameMuted(muted) => {
+                state.game_muted.set(muted);
+                apply_mute(state);
+            }
+        }
+    }
+}
+
+/// Speaks typed text with the active voice and shows it in the transcript.
+pub fn say(state: &State, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    if let Some(pipeline) = state.pipeline.borrow().as_ref() {
+        pipeline.say(text);
+        state
+            .previous_line
+            .replace(state.current_line.replace(text.to_string()));
+        osc_send(state, OscStatus::Transcript(text.to_string()));
+        refresh(state);
+    }
+}
+
+pub fn set_source(state: &State, source: OutputSource) {
+    if state.source.get() != source {
+        osc_send(state, OscStatus::UsingVoice(source == OutputSource::Voice));
+    }
+    state.source.set(source);
+    if let Some(engine) = state.engine.borrow().as_ref() {
+        engine.set_source(source);
+    }
+    if let Some(pipeline) = state.pipeline.borrow().as_ref() {
+        pipeline.set_speaking(source == OutputSource::Voice);
+    }
+}
+
+/// Makes a preset (or with `None`, the default voice) the active voice and
+/// switches to it.
+pub fn activate_preset(state: &State, id: Option<&str>) {
+    state.active.replace(id.map(str::to_string));
+    state.store.set_active(id);
+    if let Some(pipeline) = state.pipeline.borrow().as_ref() {
+        state.voice_status.set(VoiceStatus::Loading);
+        pipeline.set_voice(state.selection());
+        // Selecting a voice means wanting to use it: go live with it.
+        set_source(state, OutputSource::Voice);
+    }
+    let name = state
+        .active_preset()
+        .map_or_else(|| tr("Default Voice"), |p| p.name);
+    osc_send(state, OscStatus::Preset(name));
+    presets_view::rebuild(state);
+    refresh(state);
+}
+
+/// Updates everything that depends on the state except the meters.
+pub fn refresh(state: &State) {
+    let widgets = &state.widgets;
+    let voice_live = state.source.get() == OutputSource::Voice;
+    let preset = state.active_preset();
+    let voice_name = preset
+        .as_ref()
+        .map_or_else(|| tr("Default Voice"), |p| p.name.clone());
+
+    if voice_live {
+        widgets.name.set_label(&voice_name);
+        widgets.avatar.set_text(Some(&voice_name));
+        widgets.avatar.set_show_initials(true);
+        let texture = preset
+            .as_ref()
+            .and_then(|p| state.store.icon_path(p))
+            .and_then(|path| gdk::Texture::from_filename(path).ok());
+        widgets.avatar.set_custom_image(texture.as_ref());
+    } else {
+        widgets.name.set_label(&tr("Passthrough"));
+        widgets.avatar.set_text(None);
+        widgets.avatar.set_show_initials(false);
+        widgets.avatar.set_custom_image(gdk::Paintable::NONE);
+    }
+
+    let status = state.voice_status.get();
+    widgets.hint.set_label(&match status {
+        VoiceStatus::Ready => tr("Click icon to toggle voice"),
+        VoiceStatus::Loading => tr("Loading the voice…"),
+        VoiceStatus::Unavailable if voice_live => {
+            tr("The voice stopped. Click icon for your real voice")
+        }
+        VoiceStatus::Unavailable => tr("Your real voice is passed through"),
+    });
+    widgets.toggle.set_tooltip_text(Some(&if voice_live {
+        tr("Use Real Voice")
+    } else {
+        tr("Use Voice")
+    }));
+    widgets
+        .toggle
+        .set_sensitive(status == VoiceStatus::Ready || voice_live);
+    widgets.say_box.set_sensitive(status == VoiceStatus::Ready);
+
+    widgets.previous.set_label(&state.previous_line.borrow());
+    let current = glib::markup_escape_text(&state.current_line.borrow());
+    let partial = glib::markup_escape_text(&state.partial.borrow());
+    let separator = if current.is_empty() || partial.is_empty() {
+        ""
+    } else {
+        " "
+    };
+    widgets.current.set_markup(&format!(
+        "{current}{separator}<span alpha=\"50%\">{partial}</span>"
+    ));
+    widgets.ring.queue_draw();
+}
+
+fn footer_text(state: &State, engine: &AudioEngine) -> String {
+    if engine.input_state() == LinkState::Error || engine.output_state() == LinkState::Error {
+        return tr("Audio error, check the microphone");
+    }
+    if state.muted.get() {
+        return tr("Muted");
+    }
+    match (state.source.get(), state.latency.get()) {
+        (OutputSource::Voice, Some(latency)) => {
+            // Translators: {} is a number of milliseconds.
+            let text = tr("Latency {} ms").replace("{}", &latency.as_millis().to_string());
+            if state.settings.borrow().light_mode {
+                format!("{text} • {}", tr("Light"))
+            } else {
+                text
+            }
+        }
+        (OutputSource::Voice, None) => tr("Voice is live on Transmogrify Mic"),
+        (OutputSource::Passthrough, _) => tr("Real voice is live on Transmogrify Mic"),
+    }
+}
+
+/// Audio settings: the microphone chosen in Preferences, unless the
+/// `TRANSMOGRIFY_INPUT` environment variable names a PipeWire node.
+fn audio_config(settings: &Settings) -> AudioConfig {
+    AudioConfig {
+        input_target: std::env::var("TRANSMOGRIFY_INPUT")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| settings.input_device.clone()),
+        ..AudioConfig::default()
+    }
+}
+
+/// The voice used when no preset is active. The environment can change it:
+/// `TRANSMOGRIFY_VOICE` (`pocket` or `supertonic`), `TRANSMOGRIFY_SAMPLE`
+/// (a WAV file to clone, Pocket only) and `TRANSMOGRIFY_SPEAKER` (a speaker
+/// number, Supertonic only).
+pub fn default_selection() -> VoiceSelection {
+    let model = std::env::var("TRANSMOGRIFY_VOICE")
+        .ok()
+        .and_then(|id| VoiceModel::from_id(&id))
+        .unwrap_or(VoiceModel::Pocket);
+    let mut params = VoiceParams::default();
+    if let Some(path) = std::env::var_os("TRANSMOGRIFY_SAMPLE").filter(|v| !v.is_empty()) {
+        match ReferenceClip::read(std::path::Path::new(&path)) {
+            Ok(clip) => params.reference = Some(std::sync::Arc::new(clip)),
+            Err(err) => log::warn!("ignoring TRANSMOGRIFY_SAMPLE: {err:#}"),
+        }
+    }
+    if let Some(speaker) = std::env::var("TRANSMOGRIFY_SPEAKER")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        params.speaker = speaker;
+    }
+    VoiceSelection { model, params }
+}
+
+fn level_bar() -> gtk::LevelBar {
+    gtk::LevelBar::builder()
+        .min_value(0.0)
+        .max_value(1.0)
+        .width_request(150)
+        .valign(gtk::Align::Center)
+        .build()
+}
+
+/// Maps a linear peak (0.0 to 1.0) onto a meter position, using a decibel
+/// scale from -60 dB to 0 dB so quiet speech is still visible.
+fn meter_value(peak: f32) -> f64 {
+    if peak <= 0.000_01 {
+        return 0.0;
+    }
+    let db = 20.0 * f64::from(peak).log10();
+    ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+/// Meters jump up immediately and fall back smoothly.
+fn decay(previous: f64, current: f64) -> f64 {
+    current.max(previous * 0.85)
+}
+
+fn draw_ring(
+    area: &gtk::DrawingArea,
+    cr: &gtk::cairo::Context,
+    width: i32,
+    height: i32,
+    state: &State,
+) {
+    let (cx, cy) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+    let base = f64::from(AVATAR_SIZE) / 2.0 + 4.0;
+    let level = state.ring_level.get();
+
+    if state.muted.get() {
+        let fg = area.color();
+        cr.set_source_rgba(fg.red().into(), fg.green().into(), fg.blue().into(), 0.2);
+        cr.set_line_width(4.0);
+        cr.arc(cx, cy, base, 0.0, TAU);
+        let _ = cr.stroke();
+        return;
+    }
+
+    let (r, g, b) = match state.source.get() {
+        OutputSource::Passthrough => PASSTHROUGH_RGB,
+        OutputSource::Voice => VOICE_RGB,
+    };
+    // A soft halo that grows with the voice level.
+    if level > 0.02 {
+        let reach = (f64::from(RING_SIZE) / 2.0 - base - 2.0) * level;
+        cr.set_source_rgba(r, g, b, 0.25);
+        cr.set_line_width(reach);
+        cr.arc(cx, cy, base + reach / 2.0, 0.0, TAU);
+        let _ = cr.stroke();
+    }
+    cr.set_source_rgba(r, g, b, 1.0);
+    cr.set_line_width(4.0);
+    cr.arc(cx, cy, base, 0.0, TAU);
+    let _ = cr.stroke();
+}

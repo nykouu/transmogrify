@@ -1,0 +1,21 @@
+[package]
+name = "transmogrify-core"
+description = "Audio pipeline, speech and voice backends for Transmogrify (no UI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bzip2 = "0.4"
+log.workspace = true
+pipewire = { version = "0.10", features = ["v1_0_0"] }
+rosc = "0.11"
+rtrb = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sherpa-onnx = "2.0"
+tar = "0.4"
+toml = "0.8"
+ureq = { version = "2", features = ["native-certs"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Transmogrify
+Comment=Speak in another voice
+Exec=transmogrify %F
+MimeType=application/x-transmogrify-voice;
+Icon=io.github.nykouu.Transmogrify
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;GTK;
+Keywords=voice;changer;microphone;tts;
+StartupNotify=true

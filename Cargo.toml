@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/transmogrify-core", "crates/transmogrify", "crates/transmogrify-bench"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["nykouu"]
+repository = "https://github.com/nykouu/transmogrify"
+
+[workspace.dependencies]
+anyhow = "1"
+log = "0.4"
+
+[profile.release]
+lto = "thin"

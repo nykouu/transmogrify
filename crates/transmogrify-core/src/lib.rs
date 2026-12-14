@@ -1,0 +1,19 @@
+//! Transmogrify core: the audio pipeline and (later) speech recognition,
+//! voice backends, OSC and presets. This crate has no UI dependencies so it
+//! can be tested and benchmarked headless.
+
+pub mod audio;
+pub mod models;
+pub mod osc;
+pub mod pipeline;
+pub mod presets;
+pub mod settings;
+pub mod stt;
+pub mod tts;
+pub mod wav;
+
+/// Sample rate used throughout the pipeline. PipeWire resamples at the edges.
+pub const SAMPLE_RATE: u32 = 48_000;
+
+/// Reverse-DNS application ID.
+pub const APP_ID: &str = "io.github.nykouu.Transmogrify";

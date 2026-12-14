@@ -1,0 +1,555 @@
+//! The New Voice dialog: choose a method, provide the input, preview, save.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use transmogrify_core::models::{models_dir, voice_installed};
+use transmogrify_core::pipeline::VoiceSelection;
+use transmogrify_core::presets::NewVoice;
+use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
+use transmogrify_core::{wav, SAMPLE_RATE};
+
+use crate::i18n::tr;
+use crate::presets_view::{self, image_filter};
+use crate::window::{activate_preset, State};
+
+/// Supertonic ships ten speakers.
+const BUILTIN_SPEAKERS: i32 = 10;
+/// The recorder keeps at most this much.
+const MAX_RECORDING: Duration = Duration::from_secs(30);
+
+/// What the user has put together so far.
+#[derive(Default)]
+struct Draft {
+    sample: RefCell<Option<wav::Audio>>,
+    picture: RefCell<Option<PathBuf>>,
+    recording_since: Cell<Option<Instant>>,
+}
+
+pub fn present(state: &Rc<State>) {
+    let dialog = adw::Dialog::builder()
+        .title(tr("New Voice"))
+        .content_width(440)
+        .content_height(600)
+        .build();
+    let nav = adw::NavigationView::new();
+    dialog.set_child(Some(&nav));
+    let draft = Rc::new(Draft::default());
+
+    let root = models_dir();
+    let can_clone = voice_installed(&root, VoiceModel::Pocket);
+    let can_builtin = voice_installed(&root, VoiceModel::Supertonic);
+
+    // ── Step 1: choose a method ───────────────────────────────────────────
+    let methods = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    let method_row = |title: String, subtitle: String, icon: &str, tag: &str| {
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .activatable(true)
+            .build();
+        row.add_prefix(&gtk::Image::from_icon_name(icon));
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        let nav = nav.clone();
+        let tag = tag.to_string();
+        row.connect_activated(move |_| nav.push_by_tag(&tag));
+        row
+    };
+    // Methods the installed models cannot do are left out.
+    if can_clone {
+        methods.append(&method_row(
+            tr("From a Recording"),
+            tr("Upload or record about ten seconds of clean speech"),
+            "audio-input-microphone-symbolic",
+            "recording",
+        ));
+    }
+    if can_builtin {
+        methods.append(&method_row(
+            tr("Built-In Voice"),
+            tr("Ten ready-made voices"),
+            "view-grid-symbolic",
+            "builtin",
+        ));
+    }
+
+    let method_content: gtk::Widget = if can_clone || can_builtin {
+        let heading = gtk::Label::builder()
+            .label(tr("How Should It Sound?"))
+            .css_classes(["title-2"])
+            .build();
+        let sub = gtk::Label::builder()
+            .label(tr("Pick a starting point"))
+            .css_classes(["dimmed"])
+            .build();
+        let column = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_top(12)
+            .margin_bottom(24)
+            .margin_start(18)
+            .margin_end(18)
+            .build();
+        column.append(&heading);
+        column.append(&sub);
+        methods.set_margin_top(18);
+        column.append(&methods);
+        column.upcast()
+    } else {
+        adw::StatusPage::builder()
+            .icon_name("dialog-warning-symbolic")
+            .title(tr("Voice Models Needed"))
+            .description(tr("Choose Download Voice Models from the main menu first"))
+            .build()
+            .upcast()
+    };
+    nav.add(&page(&tr("New Voice"), "method", &method_content, None));
+
+    // ── Step 2a: from a recording ─────────────────────────────────────────
+    {
+        let sample_row = adw::ActionRow::builder()
+            .title(tr("Voice Sample"))
+            .subtitle(tr("No sample yet"))
+            .build();
+        let record = gtk::ToggleButton::builder()
+            .icon_name("media-record-symbolic")
+            .tooltip_text(tr("Record"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let open = gtk::Button::builder()
+            .icon_name("document-open-symbolic")
+            .tooltip_text(tr("Choose File…"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        sample_row.add_suffix(&record);
+        sample_row.add_suffix(&open);
+
+        let name = adw::EntryRow::builder().title(tr("Name")).build();
+        let picture_row = picture_row(state, &draft);
+        let consent = gtk::CheckButton::builder()
+            .valign(gtk::Align::Center)
+            .build();
+        let consent_row = adw::ActionRow::builder()
+            .title(tr("I have permission to use this person’s voice"))
+            .activatable_widget(&consent)
+            .build();
+        consent_row.add_prefix(&consent);
+
+        let warning = gtk::Label::builder()
+            .css_classes(["caption", "warning"])
+            .wrap(true)
+            .xalign(0.0)
+            .visible(false)
+            .build();
+        let preview = preview_button();
+        let create = create_button();
+
+        let update = Rc::new({
+            let (draft, sample_row, warning) = (draft.clone(), sample_row.clone(), warning.clone());
+            let (name, consent, preview, create) = (
+                name.clone(),
+                consent.clone(),
+                preview.clone(),
+                create.clone(),
+            );
+            move || {
+                let sample = draft.sample.borrow();
+                let recording = draft.recording_since.get().is_some();
+                if !recording {
+                    sample_row.set_subtitle(&match sample.as_ref() {
+                        // Translators: {} is a length in seconds, like 8.2.
+                        Some(audio) => {
+                            tr("{} s of audio").replace("{}", &format!("{:.1}", audio.seconds()))
+                        }
+                        None => tr("No sample yet"),
+                    });
+                }
+                let advice = sample.as_ref().and_then(sample_advice);
+                warning.set_visible(advice.is_some());
+                warning.set_label(&advice.unwrap_or_default());
+                let usable =
+                    sample.as_ref().is_some_and(|audio| audio.seconds() >= 1.0) && !recording;
+                preview.set_sensitive(usable);
+                create
+                    .set_sensitive(usable && !name.text().trim().is_empty() && consent.is_active());
+            }
+        });
+        update();
+        name.connect_changed({
+            let update = update.clone();
+            move |_| update()
+        });
+        consent.connect_toggled({
+            let update = update.clone();
+            move |_| update()
+        });
+
+        record.connect_toggled({
+            let (state, draft, update, sample_row) = (
+                state.clone(),
+                draft.clone(),
+                update.clone(),
+                sample_row.clone(),
+            );
+            move |button| {
+                let engine = state.engine.borrow();
+                let Some(engine) = engine.as_ref() else {
+                    return;
+                };
+                if button.is_active() {
+                    engine.start_recording();
+                    draft.recording_since.set(Some(Instant::now()));
+                    button.set_tooltip_text(Some(&tr("Stop")));
+                    button.add_css_class("destructive-action");
+                    // Show the elapsed time and stop when the recorder is full.
+                    glib::timeout_add_local(Duration::from_millis(100), {
+                        let (draft, sample_row, button) =
+                            (draft.clone(), sample_row.clone(), button.downgrade());
+                        move || {
+                            let (Some(since), Some(button)) =
+                                (draft.recording_since.get(), button.upgrade())
+                            else {
+                                return glib::ControlFlow::Break;
+                            };
+                            let elapsed = since.elapsed();
+                            // Translators: {} is a length in seconds, like 8.2.
+                            sample_row.set_subtitle(
+                                &tr("Recording… {} s")
+                                    .replace("{}", &format!("{:.1}", elapsed.as_secs_f32())),
+                            );
+                            if elapsed >= MAX_RECORDING {
+                                button.set_active(false);
+                                return glib::ControlFlow::Break;
+                            }
+                            glib::ControlFlow::Continue
+                        }
+                    });
+                } else if draft.recording_since.take().is_some() {
+                    let samples = engine.stop_recording();
+                    draft.sample.replace(Some(wav::Audio {
+                        samples,
+                        sample_rate: SAMPLE_RATE,
+                    }));
+                    button.set_tooltip_text(Some(&tr("Record")));
+                    button.remove_css_class("destructive-action");
+                }
+                update();
+            }
+        });
+
+        open.connect_clicked({
+            let (state, draft, update) = (state.clone(), draft.clone(), update.clone());
+            move |_| {
+                let filter = gtk::FileFilter::new();
+                filter.set_name(Some(&tr("WAV audio")));
+                filter.add_mime_type("audio/x-wav");
+                filter.add_mime_type("audio/wav");
+                filter.add_suffix("wav");
+                let chooser = gtk::FileDialog::builder()
+                    .title(tr("Choose a Voice Sample"))
+                    .default_filter(&filter)
+                    .build();
+                chooser.open(Some(&state.widgets.window), gio::Cancellable::NONE, {
+                    let (state, draft, update) = (state.clone(), draft.clone(), update.clone());
+                    move |result| {
+                        let Some(path) = result.ok().and_then(|file| file.path()) else {
+                            return;
+                        };
+                        match wav::read(&path) {
+                            Ok(audio) => {
+                                draft.sample.replace(Some(audio));
+                            }
+                            Err(err) => {
+                                log::warn!("could not read the sample: {err:#}");
+                                state.toast(&tr("That file could not be read. Use a WAV file"));
+                            }
+                        }
+                        update();
+                    }
+                });
+            }
+        });
+
+        preview.connect_clicked({
+            let (state, draft) = (state.clone(), draft.clone());
+            move |_| {
+                if let Some(selection) = cloned_selection(&draft) {
+                    play_preview(&state, selection);
+                }
+            }
+        });
+        create.connect_clicked({
+            let (state, draft, dialog, name) =
+                (state.clone(), draft.clone(), dialog.clone(), name.clone());
+            move |_| {
+                let sample = draft.sample.borrow();
+                let Some(audio) = sample.as_ref() else {
+                    return;
+                };
+                save(
+                    &state,
+                    &dialog,
+                    &draft,
+                    &name.text(),
+                    NewVoice::Sample(audio),
+                );
+            }
+        });
+
+        let sample_list = boxed_list(&[sample_row.upcast_ref()]);
+        let details = boxed_list(&[
+            name.upcast_ref(),
+            picture_row.upcast_ref(),
+            consent_row.upcast_ref(),
+        ]);
+        let column = column(&[
+            sample_list.upcast_ref(),
+            warning.upcast_ref(),
+            details.upcast_ref(),
+            preview.upcast_ref(),
+        ]);
+        nav.add(&page(
+            &tr("From a Recording"),
+            "recording",
+            &column,
+            Some(&create),
+        ));
+
+        // Leaving the dialog mid-recording stops the recorder.
+        dialog.connect_closed({
+            let (state, draft) = (state.clone(), draft.clone());
+            move |_| {
+                if draft.recording_since.take().is_some() {
+                    if let Some(engine) = state.engine.borrow().as_ref() {
+                        engine.stop_recording();
+                    }
+                }
+            }
+        });
+    }
+
+    // ── Step 2b: a built-in voice ─────────────────────────────────────────
+    {
+        let speaker = adw::SpinRow::with_range(1.0, f64::from(BUILTIN_SPEAKERS), 1.0);
+        speaker.set_title(&tr("Voice"));
+        let name = adw::EntryRow::builder().title(tr("Name")).build();
+        let picture_row = picture_row(state, &draft);
+        let preview = preview_button();
+        let create = create_button();
+        create.set_sensitive(false);
+        name.connect_changed({
+            let create = create.clone();
+            move |name| create.set_sensitive(!name.text().trim().is_empty())
+        });
+
+        preview.connect_clicked({
+            let (state, speaker) = (state.clone(), speaker.clone());
+            move |_| play_preview(&state, builtin_selection(speaker.value() as i32 - 1))
+        });
+        create.connect_clicked({
+            let (state, draft, dialog) = (state.clone(), draft.clone(), dialog.clone());
+            let (name, speaker) = (name.clone(), speaker.clone());
+            move |_| {
+                let voice = NewVoice::Builtin {
+                    speaker: speaker.value() as i32 - 1,
+                };
+                save(&state, &dialog, &draft, &name.text(), voice);
+            }
+        });
+
+        let list = boxed_list(&[
+            speaker.upcast_ref(),
+            name.upcast_ref(),
+            picture_row.upcast_ref(),
+        ]);
+        let column = column(&[list.upcast_ref(), preview.upcast_ref()]);
+        nav.add(&page(
+            &tr("Built-In Voice"),
+            "builtin",
+            &column,
+            Some(&create),
+        ));
+    }
+
+    dialog.present(Some(&state.widgets.window));
+}
+
+/// A navigation page with a header bar; `action` goes at the end of it.
+fn page(
+    title: &str,
+    tag: &str,
+    content: &impl IsA<gtk::Widget>,
+    action: Option<&gtk::Button>,
+) -> adw::NavigationPage {
+    let header = adw::HeaderBar::new();
+    if let Some(action) = action {
+        header.pack_end(action);
+    }
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(content));
+    adw::NavigationPage::builder()
+        .title(title)
+        .tag(tag)
+        .child(&toolbar)
+        .build()
+}
+
+fn column(children: &[&gtk::Widget]) -> gtk::Box {
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .margin_top(12)
+        .margin_bottom(24)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    for child in children {
+        column.append(*child);
+    }
+    column
+}
+
+fn boxed_list(rows: &[&gtk::Widget]) -> gtk::ListBox {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    for row in rows {
+        list.append(*row);
+    }
+    list
+}
+
+fn preview_button() -> gtk::Button {
+    gtk::Button::builder()
+        .label(tr("Preview"))
+        .halign(gtk::Align::Center)
+        .css_classes(["pill"])
+        .build()
+}
+
+fn create_button() -> gtk::Button {
+    gtk::Button::builder()
+        .label(tr("Create"))
+        .css_classes(["suggested-action"])
+        .build()
+}
+
+/// A row for choosing the preset's picture.
+fn picture_row(state: &Rc<State>, draft: &Rc<Draft>) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(tr("Picture"))
+        .subtitle(tr("Optional"))
+        .build();
+    let choose = gtk::Button::builder()
+        .icon_name("document-open-symbolic")
+        .tooltip_text(tr("Choose a Picture"))
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    row.add_suffix(&choose);
+    choose.connect_clicked({
+        let (state, draft, row) = (state.clone(), draft.clone(), row.clone());
+        move |_| {
+            let chooser = gtk::FileDialog::builder()
+                .title(tr("Choose a Picture"))
+                .default_filter(&image_filter())
+                .build();
+            chooser.open(Some(&state.widgets.window), gio::Cancellable::NONE, {
+                let (draft, row) = (draft.clone(), row.clone());
+                move |result| {
+                    if let Some(path) = result.ok().and_then(|file| file.path()) {
+                        let file_name = path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        row.set_subtitle(&glib::markup_escape_text(&file_name));
+                        draft.picture.replace(Some(path));
+                    }
+                }
+            });
+        }
+    });
+    row
+}
+
+/// Plain advice about a sample that will clone poorly, if any.
+fn sample_advice(audio: &wav::Audio) -> Option<String> {
+    let peak = audio.samples.iter().fold(0f32, |peak, s| peak.max(s.abs()));
+    if audio.seconds() < 3.0 {
+        Some(tr("The sample is short. About ten seconds works best"))
+    } else if peak >= 0.99 {
+        Some(tr("The sample is distorted. Record a little quieter"))
+    } else if peak < 0.05 {
+        Some(tr(
+            "The sample is very quiet. Move closer to the microphone",
+        ))
+    } else {
+        None
+    }
+}
+
+fn cloned_selection(draft: &Draft) -> Option<VoiceSelection> {
+    let sample = draft.sample.borrow();
+    let audio = sample.as_ref()?;
+    Some(VoiceSelection {
+        model: VoiceModel::Pocket,
+        params: VoiceParams {
+            reference: Some(Arc::new(ReferenceClip {
+                samples: audio.samples.clone(),
+                sample_rate: audio.sample_rate,
+            })),
+            ..VoiceParams::default()
+        },
+    })
+}
+
+fn builtin_selection(speaker: i32) -> VoiceSelection {
+    VoiceSelection {
+        model: VoiceModel::Supertonic,
+        params: VoiceParams {
+            speaker,
+            ..VoiceParams::default()
+        },
+    }
+}
+
+/// Speaks a test line on the user's speakers only.
+fn play_preview(state: &State, selection: VoiceSelection) {
+    match state.pipeline.borrow().as_ref() {
+        Some(pipeline) => {
+            pipeline.preview(&tr("This is how your new voice sounds."), selection);
+            state.toast(&tr("Preparing the preview…"));
+        }
+        None => state.toast(&tr("The voice is not available")),
+    }
+}
+
+fn save(state: &Rc<State>, dialog: &adw::Dialog, draft: &Draft, name: &str, voice: NewVoice) {
+    let picture = draft.picture.borrow();
+    match state.store.create(name, voice, 1.0, picture.as_deref()) {
+        Ok(preset) => {
+            state.presets.replace(state.store.list());
+            activate_preset(state, Some(&preset.id));
+            presets_view::rebuild(state);
+            state.widgets.stack.set_visible_child_name("voice");
+            dialog.close();
+        }
+        Err(err) => {
+            log::error!("could not create the voice: {err:#}");
+            state.toast(&tr("The voice could not be saved"));
+        }
+    }
+}

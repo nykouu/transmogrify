@@ -1,0 +1,838 @@
+//! PipeWire audio engine.
+//!
+//! Phase 1 of the roadmap: capture the microphone and publish a virtual
+//! microphone ("Transmogrify Mic") that other applications can select. For
+//! now the virtual mic carries the real voice straight through; later phases
+//! put speech recognition and a TTS backend between the two streams.
+//!
+//! The engine owns one thread running a PipeWire main loop with two streams:
+//!
+//! ```text
+//! microphone ──▶ capture stream ──▶ ring buffer ──▶ source stream ──▶ "Transmogrify Mic"
+//! ```
+//!
+//! Both `process` callbacks run on PipeWire's realtime thread, so they never
+//! allocate, lock or block: samples cross through a lock-free ring buffer and
+//! state is shared with the UI through atomics.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+
+use anyhow::{anyhow, Context as _, Result};
+use pipewire as pw;
+use pw::properties::properties;
+use pw::spa;
+use pw::spa::pod::Pod;
+use pw::stream::{StreamBox, StreamFlags, StreamState};
+
+use crate::SAMPLE_RATE;
+
+const F32_SIZE: usize = std::mem::size_of::<f32>();
+
+/// Ring buffer capacity in samples (0.5 s). Far more than is ever queued in
+/// steady state; see `MAX_QUEUED` for the latency bound.
+const RING_CAPACITY: usize = SAMPLE_RATE as usize / 2;
+
+/// If more than this many samples are waiting after a cycle has been served
+/// (about 40 ms), the oldest ones are dropped so delay cannot build up.
+const MAX_QUEUED: usize = SAMPLE_RATE as usize / 25;
+
+/// Capacity of the tap that feeds microphone audio to speech recognition
+/// (2 s; if recognition falls further behind than that, audio is skipped).
+const TAP_CAPACITY: usize = SAMPLE_RATE as usize * 2;
+
+/// Capacity of the queue of synthesized speech waiting to be played (5 s).
+/// The voice thread waits when it is full.
+const VOICE_CAPACITY: usize = SAMPLE_RATE as usize * 5;
+
+/// Longest clip the built-in recorder keeps (30 s).
+const RECORD_CAPACITY: usize = SAMPLE_RATE as usize * 30;
+
+/// Queue of audio waiting to be played on the user's own speakers (2 s).
+const MONITOR_CAPACITY: usize = SAMPLE_RATE as usize * 2;
+
+/// Queue for previews played on the user's speakers only (30 s).
+const PREVIEW_CAPACITY: usize = SAMPLE_RATE as usize * 30;
+
+/// How long after monitored speech the microphone stays ignored (0.3 s).
+const ECHO_HOLD: u32 = SAMPLE_RATE * 3 / 10;
+
+/// PipeWire link group shared by our two streams (see the capture stream).
+const LINK_GROUP: &str = "transmogrify";
+
+/// Settings for the audio engine.
+#[derive(Debug, Clone)]
+pub struct AudioConfig {
+    /// PipeWire node name of the virtual microphone (no spaces).
+    pub mic_node_name: String,
+    /// Name other applications show for the virtual microphone.
+    pub mic_description: String,
+    /// Capture from this PipeWire node (name or serial) instead of the
+    /// system default input.
+    pub input_target: Option<String>,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            mic_node_name: "transmogrify_mic".into(),
+            mic_description: "Transmogrify Mic".into(),
+            input_target: None,
+        }
+    }
+}
+
+/// Connection state of one of the engine's streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LinkState {
+    /// Not connected to PipeWire (yet).
+    Disconnected = 0,
+    /// Negotiating with PipeWire.
+    Connecting = 1,
+    /// Connected, but no audio is flowing (for the virtual mic this means no
+    /// application is recording from it).
+    Idle = 2,
+    /// Audio is flowing.
+    Streaming = 3,
+    /// PipeWire reported an error for this stream.
+    Error = 4,
+}
+
+impl LinkState {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Connecting,
+            2 => Self::Idle,
+            3 => Self::Streaming,
+            4 => Self::Error,
+            _ => Self::Disconnected,
+        }
+    }
+
+    fn from_stream(state: &StreamState) -> Self {
+        match state {
+            StreamState::Error(_) => Self::Error,
+            StreamState::Unconnected => Self::Disconnected,
+            StreamState::Connecting => Self::Connecting,
+            StreamState::Paused => Self::Idle,
+            StreamState::Streaming => Self::Streaming,
+        }
+    }
+}
+
+/// What the virtual microphone carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum OutputSource {
+    /// The real microphone, passed straight through.
+    Passthrough = 0,
+    /// Synthesized speech from the voice pipeline.
+    Voice = 1,
+}
+
+/// The audio ends of the voice pipeline: microphone samples come out of
+/// `mic`, synthesized speech goes into `voice`. Both are mono `f32` at
+/// [`SAMPLE_RATE`](crate::SAMPLE_RATE).
+pub struct PipelineIo {
+    pub mic: rtrb::Consumer<f32>,
+    pub voice: rtrb::Producer<f32>,
+}
+
+/// State shared between the realtime callbacks and the rest of the app.
+#[derive(Default)]
+struct Shared {
+    muted: AtomicBool,
+    source: AtomicU8,
+    /// Play synthesized speech on the user's own speakers too.
+    monitoring: AtomicBool,
+    /// Ask the realtime thread to throw away queued synthesized speech.
+    flush_voice: AtomicBool,
+    /// Copy microphone audio into the recorder.
+    recording: AtomicBool,
+    /// Samples played since synthesized speech was last audible. While
+    /// monitoring, speech recognition is paused until this passes
+    /// `ECHO_HOLD`, so the microphone does not transcribe the speakers.
+    since_voice: AtomicU32,
+    input_peak: AtomicU32,
+    output_peak: AtomicU32,
+    input_state: AtomicU8,
+    output_state: AtomicU8,
+    dropped_samples: AtomicU64,
+}
+
+/// Stores `peak` if it is louder than what is already there. The reader
+/// resets the value when it takes it, so this is a peak-hold between reads.
+fn raise_peak(slot: &AtomicU32, peak: f32) {
+    if peak > f32::from_bits(slot.load(Ordering::Relaxed)) {
+        slot.store(peak.to_bits(), Ordering::Relaxed);
+    }
+}
+
+fn take_peak(slot: &AtomicU32) -> f32 {
+    f32::from_bits(slot.swap(0f32.to_bits(), Ordering::Relaxed))
+}
+
+enum Command {
+    Quit,
+}
+
+/// Handle to the running audio engine. Dropping it stops the streams and
+/// removes the virtual microphone.
+pub struct AudioEngine {
+    shared: Arc<Shared>,
+    commands: pw::channel::Sender<Command>,
+    thread: Option<JoinHandle<()>>,
+    config: AudioConfig,
+    pipeline_io: Mutex<Option<PipelineIo>>,
+    recorder: Mutex<rtrb::Consumer<f32>>,
+    preview: Mutex<rtrb::Producer<f32>>,
+}
+
+impl AudioEngine {
+    /// Connects to PipeWire, starts capturing the microphone and creates the
+    /// virtual microphone. Fails if PipeWire cannot be reached.
+    pub fn start(config: AudioConfig) -> Result<Self> {
+        let shared = Arc::new(Shared::default());
+        shared.since_voice.store(u32::MAX, Ordering::Relaxed);
+        let (commands, command_rx) = pw::channel::channel::<Command>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
+        let (tap_tx, tap_rx) = rtrb::RingBuffer::<f32>::new(TAP_CAPACITY);
+        let (voice_tx, voice_rx) = rtrb::RingBuffer::<f32>::new(VOICE_CAPACITY);
+        let (record_tx, record_rx) = rtrb::RingBuffer::<f32>::new(RECORD_CAPACITY);
+        let (preview_tx, preview_rx) = rtrb::RingBuffer::<f32>::new(PREVIEW_CAPACITY);
+
+        let thread = {
+            let shared = shared.clone();
+            let config = config.clone();
+            std::thread::Builder::new()
+                .name("transmogrify-audio".into())
+                .spawn(move || {
+                    let rings = LoopRings {
+                        tap: tap_tx,
+                        voice: voice_rx,
+                        record: record_tx,
+                        preview: preview_rx,
+                    };
+                    run_loop(config, shared, command_rx, ready_tx, rings)
+                })
+                .context("could not start the audio thread")?
+        };
+
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                shared,
+                commands,
+                thread: Some(thread),
+                config,
+                pipeline_io: Mutex::new(Some(PipelineIo {
+                    mic: tap_rx,
+                    voice: voice_tx,
+                })),
+                recorder: Mutex::new(record_rx),
+                preview: Mutex::new(preview_tx),
+            }),
+            Ok(Err(err)) => {
+                let _ = thread.join();
+                Err(err)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(anyhow!("the audio thread stopped before it was ready"))
+            }
+        }
+    }
+
+    /// The configuration the engine was started with.
+    pub fn config(&self) -> &AudioConfig {
+        &self.config
+    }
+
+    /// Silences the virtual microphone (it keeps existing, it just carries
+    /// silence).
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.shared.muted.load(Ordering::Relaxed)
+    }
+
+    /// Chooses what the virtual microphone carries. Switching away from
+    /// `Voice` discards synthesized speech that has not been played yet.
+    pub fn set_source(&self, source: OutputSource) {
+        self.shared.source.store(source as u8, Ordering::Relaxed);
+        if source == OutputSource::Passthrough {
+            self.shared.flush_voice.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Also plays synthesized speech on the user's own speakers.
+    pub fn set_monitoring(&self, monitoring: bool) {
+        self.shared.monitoring.store(monitoring, Ordering::Relaxed);
+    }
+
+    pub fn is_monitoring(&self) -> bool {
+        self.shared.monitoring.load(Ordering::Relaxed)
+    }
+
+    /// Plays audio (mono, [`SAMPLE_RATE`](crate::SAMPLE_RATE)) on the user's
+    /// speakers only; the virtual microphone does not carry it.
+    pub fn play_preview(&self, samples: &[f32]) {
+        if let Ok(mut preview) = self.preview.lock() {
+            for &sample in samples {
+                if preview.push(sample).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Starts recording the microphone (up to 30 s), discarding any earlier
+    /// take.
+    pub fn start_recording(&self) {
+        self.shared.recording.store(false, Ordering::Relaxed);
+        if let Ok(mut recorder) = self.recorder.lock() {
+            let stale = recorder.slots();
+            if let Ok(chunk) = recorder.read_chunk(stale) {
+                chunk.commit_all();
+            }
+        }
+        self.shared.recording.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.shared.recording.load(Ordering::Relaxed)
+    }
+
+    /// Stops recording and returns the take (mono,
+    /// [`SAMPLE_RATE`](crate::SAMPLE_RATE)).
+    pub fn stop_recording(&self) -> Vec<f32> {
+        self.shared.recording.store(false, Ordering::Relaxed);
+        let Ok(mut recorder) = self.recorder.lock() else {
+            return Vec::new();
+        };
+        let available = recorder.slots();
+        match recorder.read_chunk(available) {
+            Ok(chunk) => chunk.into_iter().collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn source(&self) -> OutputSource {
+        match self.shared.source.load(Ordering::Relaxed) {
+            1 => OutputSource::Voice,
+            _ => OutputSource::Passthrough,
+        }
+    }
+
+    /// Hands out the audio ends for the voice pipeline. There is only one
+    /// set, so this returns `None` after the first call.
+    pub fn take_pipeline_io(&self) -> Option<PipelineIo> {
+        self.pipeline_io.lock().ok()?.take()
+    }
+
+    /// Loudest microphone sample (0.0 to 1.0) since the last call.
+    pub fn take_input_peak(&self) -> f32 {
+        take_peak(&self.shared.input_peak)
+    }
+
+    /// Loudest sample sent to the virtual microphone since the last call.
+    pub fn take_output_peak(&self) -> f32 {
+        take_peak(&self.shared.output_peak)
+    }
+
+    /// State of the microphone capture.
+    pub fn input_state(&self) -> LinkState {
+        LinkState::from_u8(self.shared.input_state.load(Ordering::Relaxed))
+    }
+
+    /// State of the virtual microphone. `Idle` means no application is
+    /// recording from it.
+    pub fn output_state(&self) -> LinkState {
+        LinkState::from_u8(self.shared.output_state.load(Ordering::Relaxed))
+    }
+
+    /// Samples thrown away to keep the delay bounded (a rough health
+    /// indicator; this should stay near zero).
+    pub fn dropped_samples(&self) -> u64 {
+        self.shared.dropped_samples.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Quit);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The queue ends used by the realtime callbacks.
+struct LoopRings {
+    tap: rtrb::Producer<f32>,
+    voice: rtrb::Consumer<f32>,
+    record: rtrb::Producer<f32>,
+    preview: rtrb::Consumer<f32>,
+}
+
+fn run_loop(
+    config: AudioConfig,
+    shared: Arc<Shared>,
+    command_rx: pw::channel::Receiver<Command>,
+    ready_tx: mpsc::Sender<Result<()>>,
+    rings: LoopRings,
+) {
+    if let Err(err) = run_loop_inner(config, shared, command_rx, &ready_tx, rings) {
+        // If setup already succeeded nobody is listening any more; log it.
+        if ready_tx.send(Err(anyhow!("{err:#}"))).is_err() {
+            log::error!("audio engine stopped: {err:#}");
+        }
+    }
+}
+
+fn run_loop_inner(
+    config: AudioConfig,
+    shared: Arc<Shared>,
+    command_rx: pw::channel::Receiver<Command>,
+    ready_tx: &mpsc::Sender<Result<()>>,
+    rings: LoopRings,
+) -> Result<()> {
+    let LoopRings {
+        mut tap,
+        mut voice,
+        mut record,
+        mut preview,
+    } = rings;
+    let (mut monitor_tx, mut monitor_rx) = rtrb::RingBuffer::<f32>::new(MONITOR_CAPACITY);
+    pw::init();
+
+    let mainloop =
+        pw::main_loop::MainLoopRc::new(None).context("could not create the PipeWire loop")?;
+    let context = pw::context::ContextRc::new(&mainloop, None)
+        .context("could not create the PipeWire context")?;
+    let core = context
+        .connect_rc(None)
+        .context("could not connect to PipeWire (is it running?)")?;
+
+    let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
+
+    // ── Microphone capture ────────────────────────────────────────────────
+    let mut capture_props = properties! {
+        *pw::keys::MEDIA_TYPE => "Audio",
+        *pw::keys::MEDIA_CATEGORY => "Capture",
+        *pw::keys::MEDIA_ROLE => "Communication",
+        *pw::keys::NODE_NAME => "transmogrify_capture",
+        *pw::keys::NODE_DESCRIPTION => "Transmogrify (microphone input)",
+        // Same link group as the virtual microphone: the session manager
+        // never links two nodes of one group, so we cannot end up recording
+        // our own output if it becomes the default input device.
+        *pw::keys::NODE_LINK_GROUP => LINK_GROUP,
+    };
+    if let Some(target) = &config.input_target {
+        capture_props.insert(*pw::keys::TARGET_OBJECT, target.as_str());
+    }
+
+    let capture = StreamBox::new(&core, "transmogrify-capture", capture_props)
+        .context("could not create the capture stream")?;
+
+    let _capture_listener = capture
+        .add_local_listener_with_user_data(shared.clone())
+        .state_changed(|_, shared, _old, new| {
+            if let StreamState::Error(msg) = &new {
+                log::error!("capture stream error: {msg}");
+            }
+            shared
+                .input_state
+                .store(LinkState::from_stream(&new) as u8, Ordering::Relaxed);
+        })
+        .process(move |stream, shared| {
+            let Some(mut buffer) = stream.dequeue_buffer() else {
+                return;
+            };
+            let datas = buffer.datas_mut();
+            let Some(data) = datas.first_mut() else {
+                return;
+            };
+            let offset = data.chunk().offset() as usize;
+            let size = data.chunk().size() as usize;
+            let Some(bytes) = data.data() else {
+                return;
+            };
+            let end = (offset + size).min(bytes.len());
+            let Some(bytes) = bytes.get(offset..end) else {
+                return;
+            };
+
+            let recording = shared.recording.load(Ordering::Relaxed);
+            // While our own speech plays on the speakers, feed silence to
+            // speech recognition instead of the echo.
+            let echoing = shared.monitoring.load(Ordering::Relaxed)
+                && shared.since_voice.load(Ordering::Relaxed) < ECHO_HOLD;
+            let mut peak = 0f32;
+            let mut dropped = 0u64;
+            for sample in bytes.chunks_exact(F32_SIZE) {
+                let value = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
+                peak = peak.max(value.abs());
+                if producer.push(value).is_err() {
+                    dropped += 1;
+                }
+                // Speech recognition gets its own copy. If nobody is
+                // reading (or it has fallen far behind) samples are skipped.
+                let _ = tap.push(if echoing { 0.0 } else { value });
+                if recording {
+                    let _ = record.push(value);
+                }
+            }
+            raise_peak(&shared.input_peak, peak);
+            if dropped > 0 {
+                shared.dropped_samples.fetch_add(dropped, Ordering::Relaxed);
+            }
+        })
+        .register()
+        .context("could not register the capture listener")?;
+
+    // ── Virtual microphone ────────────────────────────────────────────────
+    // An output stream with media.class "Audio/Source" shows up as a
+    // microphone that other applications can pick as their input device.
+    let source_props = properties! {
+        *pw::keys::MEDIA_TYPE => "Audio",
+        *pw::keys::MEDIA_CATEGORY => "Playback",
+        *pw::keys::MEDIA_ROLE => "Communication",
+        *pw::keys::MEDIA_CLASS => "Audio/Source",
+        *pw::keys::NODE_NAME => config.mic_node_name.as_str(),
+        *pw::keys::NODE_DESCRIPTION => config.mic_description.as_str(),
+        *pw::keys::NODE_NICK => config.mic_description.as_str(),
+        // Keep running even when no application is recording, so speech
+        // can still be monitored and never goes stale in the queue.
+        *pw::keys::NODE_ALWAYS_PROCESS => "true",
+        *pw::keys::NODE_LINK_GROUP => LINK_GROUP,
+    };
+
+    let source = StreamBox::new(&core, "transmogrify-mic", source_props)
+        .context("could not create the virtual microphone")?;
+
+    let _source_listener = source
+        .add_local_listener_with_user_data(shared.clone())
+        .state_changed(|_, shared, _old, new| {
+            if let StreamState::Error(msg) = &new {
+                log::error!("virtual microphone error: {msg}");
+            }
+            shared
+                .output_state
+                .store(LinkState::from_stream(&new) as u8, Ordering::Relaxed);
+        })
+        .process(move |stream, shared| {
+            let Some(mut buffer) = stream.dequeue_buffer() else {
+                return;
+            };
+            let requested = buffer.requested() as usize;
+            let datas = buffer.datas_mut();
+            let Some(data) = datas.first_mut() else {
+                return;
+            };
+
+            let muted = shared.muted.load(Ordering::Relaxed);
+            let use_voice = shared.source.load(Ordering::Relaxed) == OutputSource::Voice as u8;
+            let monitoring = shared.monitoring.load(Ordering::Relaxed);
+            if shared.flush_voice.swap(false, Ordering::Relaxed) {
+                let stale = voice.slots();
+                if let Ok(chunk) = voice.read_chunk(stale) {
+                    chunk.commit_all();
+                }
+            }
+            let mut peak = 0f32;
+            let mut since_voice = shared.since_voice.load(Ordering::Relaxed);
+            let frames = if let Some(bytes) = data.data() {
+                let mut frames = bytes.len() / F32_SIZE;
+                if requested > 0 {
+                    frames = frames.min(requested);
+                }
+                for out in bytes.chunks_exact_mut(F32_SIZE).take(frames) {
+                    // Always drain both queues, even while muted, so nothing
+                    // stale plays later.
+                    let real = consumer.pop().unwrap_or(0.0);
+                    let synthetic = voice.pop().unwrap_or(0.0);
+                    if monitoring {
+                        let _ = monitor_tx.push(synthetic);
+                    }
+                    since_voice = if synthetic.abs() > 0.001 {
+                        0
+                    } else {
+                        since_voice.saturating_add(1)
+                    };
+                    // In passthrough the real voice is live; typed speech
+                    // is mixed in on top of it.
+                    let value = if muted {
+                        0.0
+                    } else if use_voice {
+                        synthetic
+                    } else {
+                        (real + synthetic).clamp(-1.0, 1.0)
+                    };
+                    peak = peak.max(value.abs());
+                    out.copy_from_slice(&value.to_le_bytes());
+                }
+                frames
+            } else {
+                0
+            };
+
+            // Keep the delay bounded: drop the oldest samples if too many
+            // are still waiting.
+            let waiting = consumer.slots();
+            if waiting > MAX_QUEUED {
+                let excess = waiting - MAX_QUEUED / 2;
+                if let Ok(chunk) = consumer.read_chunk(excess) {
+                    chunk.commit_all();
+                    shared
+                        .dropped_samples
+                        .fetch_add(excess as u64, Ordering::Relaxed);
+                }
+            }
+
+            raise_peak(&shared.output_peak, peak);
+            shared.since_voice.store(since_voice, Ordering::Relaxed);
+
+            let chunk = data.chunk_mut();
+            *chunk.offset_mut() = 0;
+            *chunk.stride_mut() = F32_SIZE as i32;
+            *chunk.size_mut() = (frames * F32_SIZE) as u32;
+        })
+        .register()
+        .context("could not register the virtual microphone listener")?;
+
+    // ── Monitor ───────────────────────────────────────────────────────────
+    // Plays synthesized speech and previews on the user's own speakers.
+    let monitor_props = properties! {
+        *pw::keys::MEDIA_TYPE => "Audio",
+        *pw::keys::MEDIA_CATEGORY => "Playback",
+        *pw::keys::MEDIA_ROLE => "Communication",
+        *pw::keys::NODE_NAME => "transmogrify_monitor",
+        *pw::keys::NODE_DESCRIPTION => "Transmogrify (monitor)",
+        *pw::keys::NODE_LINK_GROUP => LINK_GROUP,
+    };
+    let monitor = StreamBox::new(&core, "transmogrify-monitor", monitor_props)
+        .context("could not create the monitor stream")?;
+    let _monitor_listener = monitor
+        .add_local_listener_with_user_data(())
+        .process(move |stream, _| {
+            let Some(mut buffer) = stream.dequeue_buffer() else {
+                return;
+            };
+            let requested = buffer.requested() as usize;
+            let datas = buffer.datas_mut();
+            let Some(data) = datas.first_mut() else {
+                return;
+            };
+            let frames = if let Some(bytes) = data.data() {
+                let mut frames = bytes.len() / F32_SIZE;
+                if requested > 0 {
+                    frames = frames.min(requested);
+                }
+                for out in bytes.chunks_exact_mut(F32_SIZE).take(frames) {
+                    let value = monitor_rx.pop().unwrap_or(0.0) + preview.pop().unwrap_or(0.0);
+                    out.copy_from_slice(&value.clamp(-1.0, 1.0).to_le_bytes());
+                }
+                frames
+            } else {
+                0
+            };
+            let chunk = data.chunk_mut();
+            *chunk.offset_mut() = 0;
+            *chunk.stride_mut() = F32_SIZE as i32;
+            *chunk.size_mut() = (frames * F32_SIZE) as u32;
+        })
+        .register()
+        .context("could not register the monitor listener")?;
+
+    // All streams use mono 32-bit float at our pipeline rate.
+    let format = mono_f32_format()?;
+    let mut capture_params =
+        [Pod::from_bytes(&format).ok_or_else(|| anyhow!("invalid audio format"))?];
+    capture
+        .connect(
+            spa::utils::Direction::Input,
+            None,
+            StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS,
+            &mut capture_params,
+        )
+        .context("could not connect the capture stream")?;
+
+    let mut source_params =
+        [Pod::from_bytes(&format).ok_or_else(|| anyhow!("invalid audio format"))?];
+    source
+        .connect(
+            spa::utils::Direction::Output,
+            None,
+            StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS,
+            &mut source_params,
+        )
+        .context("could not connect the virtual microphone")?;
+
+    let mut monitor_params =
+        [Pod::from_bytes(&format).ok_or_else(|| anyhow!("invalid audio format"))?];
+    monitor
+        .connect(
+            spa::utils::Direction::Output,
+            None,
+            StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS,
+            &mut monitor_params,
+        )
+        .context("could not connect the monitor stream")?;
+
+    // Commands from the app arrive on the loop thread.
+    let _commands = command_rx.attach(mainloop.loop_(), {
+        let mainloop = mainloop.clone();
+        move |command| match command {
+            Command::Quit => mainloop.quit(),
+        }
+    });
+
+    let _ = ready_tx.send(Ok(()));
+    mainloop.run();
+    Ok(())
+}
+
+/// Serialized format parameter: raw audio, F32LE, mono, `SAMPLE_RATE`.
+fn mono_f32_format() -> Result<Vec<u8>> {
+    let mut info = spa::param::audio::AudioInfoRaw::new();
+    info.set_format(spa::param::audio::AudioFormat::F32LE);
+    info.set_rate(SAMPLE_RATE);
+    info.set_channels(1);
+    let mut position = [0; spa::param::audio::MAX_CHANNELS];
+    position[0] = spa::sys::SPA_AUDIO_CHANNEL_MONO;
+    info.set_position(position);
+
+    let object = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+        id: spa::param::ParamType::EnumFormat.as_raw(),
+        properties: info.into(),
+    };
+    let bytes = spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &spa::pod::Value::Object(object),
+    )
+    .map_err(|err| anyhow!("could not build the audio format: {err:?}"))?
+    .0
+    .into_inner();
+    Ok(bytes)
+}
+
+/// A microphone (or other audio source) the user can pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputDevice {
+    /// PipeWire node name; this is what [`AudioConfig::input_target`] takes.
+    pub name: String,
+    /// Name to show to the user.
+    pub description: String,
+}
+
+/// Lists the audio sources PipeWire knows about, without our own virtual
+/// microphone. Returns an empty list if PipeWire cannot be reached.
+pub fn list_inputs() -> Vec<InputDevice> {
+    match list_inputs_inner() {
+        Ok(devices) => devices,
+        Err(err) => {
+            log::warn!("could not list microphones: {err:#}");
+            Vec::new()
+        }
+    }
+}
+
+fn list_inputs_inner() -> Result<Vec<InputDevice>> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    pw::init();
+    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&mainloop, None)?;
+    let core = context.connect_rc(None)?;
+    let registry = core.get_registry()?;
+
+    let devices = Rc::new(RefCell::new(Vec::new()));
+    let _registry_listener = registry
+        .add_listener_local()
+        .global({
+            let devices = devices.clone();
+            move |global| {
+                let Some(props) = global.props else {
+                    return;
+                };
+                let class = props.get("media.class").unwrap_or_default();
+                if class != "Audio/Source" && class != "Audio/Source/Virtual" {
+                    return;
+                }
+                let Some(name) = props.get("node.name") else {
+                    return;
+                };
+                if props.get("node.link-group") == Some(LINK_GROUP) || name == "transmogrify_mic" {
+                    return;
+                }
+                let description = props
+                    .get("node.description")
+                    .or_else(|| props.get("node.nick"))
+                    .unwrap_or(name);
+                devices.borrow_mut().push(InputDevice {
+                    name: name.to_string(),
+                    description: description.to_string(),
+                });
+            }
+        })
+        .register();
+
+    // The server answers the sync after it has announced every object.
+    let pending = core.sync(0)?;
+    let _core_listener = core
+        .add_listener_local()
+        .done({
+            let mainloop = mainloop.clone();
+            move |id, seq| {
+                if id == pw::core::PW_ID_CORE && seq == pending {
+                    mainloop.quit();
+                }
+            }
+        })
+        .register();
+    mainloop.run();
+
+    let mut devices = devices.take();
+    devices.sort_by_key(|device: &InputDevice| device.description.to_lowercase());
+    Ok(devices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peak_holds_the_loudest_value_until_taken() {
+        let slot = AtomicU32::new(0f32.to_bits());
+        raise_peak(&slot, 0.25);
+        raise_peak(&slot, 0.75);
+        raise_peak(&slot, 0.5);
+        assert_eq!(take_peak(&slot), 0.75);
+        assert_eq!(take_peak(&slot), 0.0);
+    }
+
+    #[test]
+    fn link_state_round_trips_through_u8() {
+        for state in [
+            LinkState::Disconnected,
+            LinkState::Connecting,
+            LinkState::Idle,
+            LinkState::Streaming,
+            LinkState::Error,
+        ] {
+            assert_eq!(LinkState::from_u8(state as u8), state);
+        }
+    }
+
+    #[test]
+    fn format_parameter_is_a_valid_pod() {
+        let bytes = mono_f32_format().unwrap();
+        assert!(Pod::from_bytes(&bytes).is_some());
+    }
+}

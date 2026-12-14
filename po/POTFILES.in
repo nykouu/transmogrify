@@ -1,0 +1,7 @@
+crates/transmogrify/src/downloads.rs
+crates/transmogrify/src/main.rs
+crates/transmogrify/src/new_voice.rs
+crates/transmogrify/src/preferences.rs
+crates/transmogrify/src/presets_view.rs
+crates/transmogrify/src/tour.rs
+crates/transmogrify/src/window.rs

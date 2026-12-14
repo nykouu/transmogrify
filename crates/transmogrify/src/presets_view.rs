@@ -1,0 +1,532 @@
+//! The Presets view: a grid of voice cards.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use transmogrify_core::presets::{Preset, PresetStore, PresetVoice, EXPORT_EXTENSION};
+
+use crate::i18n::tr;
+use crate::window::{activate_preset, refresh, State};
+
+const CARD_AVATAR: i32 = 64;
+
+/// Registers the window actions the cards' menus use.
+pub fn install_actions(state: &Rc<State>) {
+    let window = &state.widgets.window;
+
+    let use_action = gio::SimpleAction::new("use-preset", Some(glib::VariantTy::STRING));
+    use_action.connect_activate({
+        let state = state.clone();
+        move |_, id| {
+            let id = id
+                .and_then(|v| v.str().map(str::to_string))
+                .unwrap_or_default();
+            activate_preset(&state, (!id.is_empty()).then_some(id.as_str()));
+            state.widgets.stack.set_visible_child_name("voice");
+        }
+    });
+    window.add_action(&use_action);
+
+    let delete_action = gio::SimpleAction::new("delete-preset", Some(glib::VariantTy::STRING));
+    delete_action.connect_activate({
+        let state = state.clone();
+        move |_, id| {
+            if let Some(id) = id.and_then(|v| v.str().map(str::to_string)) {
+                confirm_delete(&state, &id);
+            }
+        }
+    });
+    window.add_action(&delete_action);
+
+    let picture_action = gio::SimpleAction::new("preset-picture", Some(glib::VariantTy::STRING));
+    picture_action.connect_activate({
+        let state = state.clone();
+        move |_, id| {
+            if let Some(id) = id.and_then(|v| v.str().map(str::to_string)) {
+                choose_picture(&state, id);
+            }
+        }
+    });
+    window.add_action(&picture_action);
+
+    let edit_action = gio::SimpleAction::new("edit-preset", Some(glib::VariantTy::STRING));
+    edit_action.connect_activate({
+        let state = state.clone();
+        move |_, id| {
+            if let Some(id) = id.and_then(|v| v.str().map(str::to_string)) {
+                edit(&state, &id);
+            }
+        }
+    });
+    window.add_action(&edit_action);
+
+    let export_action = gio::SimpleAction::new("export-preset", Some(glib::VariantTy::STRING));
+    export_action.connect_activate({
+        let state = state.clone();
+        move |_, id| {
+            if let Some(id) = id.and_then(|v| v.str().map(str::to_string)) {
+                export(&state, &id);
+            }
+        }
+    });
+    window.add_action(&export_action);
+
+    let import_action = gio::SimpleAction::new("import-voice", None);
+    import_action.connect_activate({
+        let state = state.clone();
+        move |_, _| choose_import(&state)
+    });
+    window.add_action(&import_action);
+
+    // Used when a voice file is opened from the file manager.
+    let import_file_action = gio::SimpleAction::new("import-file", Some(glib::VariantTy::STRING));
+    import_file_action.connect_activate({
+        let state = state.clone();
+        move |_, path| {
+            if let Some(path) = path.and_then(|v| v.str().map(std::path::PathBuf::from)) {
+                confirm_import(&state, &path);
+            }
+        }
+    });
+    window.add_action(&import_file_action);
+
+    // Voice files can also be dropped onto the window.
+    let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    drop.connect_drop({
+        let state = state.clone();
+        move |_, value, _, _| {
+            let Ok(files) = value.get::<gdk::FileList>() else {
+                return false;
+            };
+            let mut accepted = false;
+            for path in files.files().iter().filter_map(|file| file.path()) {
+                if path.extension().is_some_and(|ext| ext == EXPORT_EXTENSION) {
+                    confirm_import(&state, &path);
+                    accepted = true;
+                }
+            }
+            accepted
+        }
+    });
+    window.add_controller(drop);
+
+    let no_picture_action =
+        gio::SimpleAction::new("preset-no-picture", Some(glib::VariantTy::STRING));
+    no_picture_action.connect_activate({
+        let state = state.clone();
+        move |_, id| {
+            if let Some(id) = id.and_then(|v| v.str().map(str::to_string)) {
+                set_picture(&state, &id, None);
+            }
+        }
+    });
+    window.add_action(&no_picture_action);
+}
+
+/// Rebuilds the grid from the presets in the state.
+pub fn rebuild(state: &State) {
+    let grid = &state.widgets.grid;
+    grid.remove_all();
+
+    let active = state.active.borrow().clone();
+    grid.insert(
+        &card(
+            state,
+            None,
+            &tr("Default Voice"),
+            &tr("Built in"),
+            active.is_none(),
+        ),
+        -1,
+    );
+    for preset in state.presets.borrow().iter() {
+        let kind = match preset.voice {
+            PresetVoice::Cloned => tr("Cloned"),
+            PresetVoice::Builtin { .. } => tr("Built-in voice"),
+        };
+        let is_active = active.as_deref() == Some(preset.id.as_str());
+        grid.insert(
+            &card(state, Some(preset), &preset.name, &kind, is_active),
+            -1,
+        );
+    }
+    grid.insert(&new_voice_card(), -1);
+}
+
+fn card(
+    state: &State,
+    preset: Option<&Preset>,
+    name: &str,
+    kind: &str,
+    active: bool,
+) -> gtk::FlowBoxChild {
+    let avatar = adw::Avatar::builder()
+        .size(CARD_AVATAR)
+        .text(name)
+        .show_initials(true)
+        .build();
+    if let Some(texture) = preset
+        .and_then(|p| state.store.icon_path(p))
+        .and_then(|path| gdk::Texture::from_filename(path).ok())
+    {
+        avatar.set_custom_image(Some(&texture));
+    }
+
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    content.append(&avatar);
+    content.append(
+        &gtk::Label::builder()
+            .label(name)
+            .css_classes(["heading"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .margin_top(3)
+            .build(),
+    );
+    content.append(
+        &gtk::Label::builder()
+            .label(kind)
+            .css_classes(["caption", "dimmed"])
+            .build(),
+    );
+
+    let id = preset.map(|p| p.id.as_str()).unwrap_or_default();
+    let button = gtk::Button::builder()
+        .child(&content)
+        .css_classes(if active {
+            vec!["card", "preset-card", "active"]
+        } else {
+            vec!["card", "preset-card"]
+        })
+        .action_name("win.use-preset")
+        .action_target(&id.to_variant())
+        .build();
+
+    // Saved voices get a context menu (right-click or long press).
+    if let Some(preset) = preset {
+        let menu = gio::Menu::new();
+        let target = preset.id.to_variant();
+        let item = |label: &str, action: &str| {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(Some(action), Some(&target));
+            item
+        };
+        menu.append_item(&item(&tr("Edit…"), "win.edit-preset"));
+        menu.append_item(&item(&tr("Change Picture…"), "win.preset-picture"));
+        if preset.icon.is_some() {
+            menu.append_item(&item(&tr("Remove Picture"), "win.preset-no-picture"));
+        }
+        menu.append_item(&item(&tr("Export…"), "win.export-preset"));
+        menu.append_item(&item(&tr("Delete…"), "win.delete-preset"));
+
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.set_parent(&button);
+        popover.set_has_arrow(false);
+        button.connect_destroy({
+            let popover = popover.clone();
+            move |_| popover.unparent()
+        });
+
+        let open = move |popover: &gtk::PopoverMenu, x: f64, y: f64| {
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            popover.popup();
+        };
+        let click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .build();
+        click.connect_pressed({
+            let popover = popover.clone();
+            move |_, _, x, y| open(&popover, x, y)
+        });
+        button.add_controller(click);
+        let press = gtk::GestureLongPress::builder().touch_only(true).build();
+        press.connect_pressed({
+            let popover = popover.clone();
+            move |_, x, y| open(&popover, x, y)
+        });
+        button.add_controller(press);
+    }
+
+    gtk::FlowBoxChild::builder()
+        .child(&button)
+        .focusable(false)
+        .build()
+}
+
+fn new_voice_card() -> gtk::FlowBoxChild {
+    let icon = gtk::Image::builder()
+        .icon_name("list-add-symbolic")
+        .pixel_size(32)
+        .width_request(CARD_AVATAR)
+        .height_request(CARD_AVATAR)
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+    content.append(&icon);
+    content.append(
+        &gtk::Label::builder()
+            .label(tr("New Voice"))
+            .css_classes(["heading"])
+            .build(),
+    );
+    let button = gtk::Button::builder()
+        .child(&content)
+        .css_classes(["card", "preset-card"])
+        .action_name("win.new-voice")
+        .build();
+    gtk::FlowBoxChild::builder()
+        .child(&button)
+        .focusable(false)
+        .build()
+}
+
+fn confirm_delete(state: &Rc<State>, id: &str) {
+    let Some(preset) = state.presets.borrow().iter().find(|p| p.id == id).cloned() else {
+        return;
+    };
+    let dialog = adw::AlertDialog::builder()
+        // Translators: {} is the name of a voice.
+        .heading(tr("Delete “{}”?").replace("{}", &preset.name))
+        .body(tr("The voice and its sample will be permanently deleted"))
+        .build();
+    dialog.add_responses(&[("cancel", &tr("Cancel")), ("delete", &tr("Delete"))]);
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(Some("delete"), {
+        let state = state.clone();
+        move |_, _| {
+            if let Err(err) = state.store.delete(&preset.id) {
+                log::error!("could not delete preset: {err:#}");
+                state.toast(&tr("The voice could not be deleted"));
+                return;
+            }
+            state.presets.replace(state.store.list());
+            if state.active.borrow().as_deref() == Some(preset.id.as_str()) {
+                // Fall back to the default voice.
+                activate_preset(&state, None);
+            } else {
+                rebuild(&state);
+            }
+        }
+    });
+    dialog.present(Some(&state.widgets.window));
+}
+
+/// A small dialog for a voice's name, speed and (for built-in voices)
+/// speaker.
+fn edit(state: &Rc<State>, id: &str) {
+    let Some(preset) = state.presets.borrow().iter().find(|p| p.id == id).cloned() else {
+        return;
+    };
+    let dialog = adw::Dialog::builder()
+        .title(tr("Edit Voice"))
+        .content_width(400)
+        .build();
+
+    let name = adw::EntryRow::builder()
+        .title(tr("Name"))
+        .text(&preset.name)
+        .build();
+    let speed = adw::SpinRow::with_range(0.5, 2.0, 0.05);
+    speed.set_title(&tr("Speed"));
+    speed.set_digits(2);
+    speed.set_value(f64::from(preset.speed));
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .margin_top(12)
+        .margin_bottom(24)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    list.append(&name);
+    let speaker = match preset.voice {
+        PresetVoice::Builtin { speaker } => {
+            let row = adw::SpinRow::with_range(1.0, 10.0, 1.0);
+            row.set_title(&tr("Voice"));
+            row.set_value(f64::from(speaker + 1));
+            list.append(&row);
+            Some(row)
+        }
+        PresetVoice::Cloned => None,
+    };
+    list.append(&speed);
+
+    let save = gtk::Button::builder()
+        .label(tr("Save"))
+        .css_classes(["suggested-action"])
+        .build();
+    name.connect_changed({
+        let save = save.clone();
+        move |name| save.set_sensitive(!name.text().trim().is_empty())
+    });
+    let header = adw::HeaderBar::new();
+    header.pack_end(&save);
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&list));
+    dialog.set_child(Some(&toolbar));
+
+    save.connect_clicked({
+        let (state, dialog) = (state.clone(), dialog.clone());
+        move |_| {
+            let mut edited = preset.clone();
+            edited.name = name.text().trim().to_string();
+            edited.speed = speed.value() as f32;
+            if let Some(row) = &speaker {
+                edited.voice = PresetVoice::Builtin {
+                    speaker: row.value() as i32 - 1,
+                };
+            }
+            if let Err(err) = state.store.save(&edited) {
+                log::error!("could not save the voice: {err:#}");
+                state.toast(&tr("The voice could not be saved"));
+                return;
+            }
+            state.presets.replace(state.store.list());
+            // Apply the change right away if this voice is in use.
+            if state.active.borrow().as_deref() == Some(edited.id.as_str()) {
+                crate::window::reapply_voice(&state);
+            }
+            rebuild(&state);
+            refresh(&state);
+            dialog.close();
+        }
+    });
+    dialog.present(Some(&state.widgets.window));
+}
+
+fn voice_file_filter() -> gtk::FileFilter {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some(&tr("Transmogrify voices")));
+    filter.add_suffix(EXPORT_EXTENSION);
+    filter
+}
+
+fn export(state: &Rc<State>, id: &str) {
+    let Some(preset) = state.presets.borrow().iter().find(|p| p.id == id).cloned() else {
+        return;
+    };
+    let dialog = gtk::FileDialog::builder()
+        .title(tr("Export Voice"))
+        .initial_name(format!("{}.{EXPORT_EXTENSION}", preset.name))
+        .default_filter(&voice_file_filter())
+        .build();
+    dialog.save(Some(&state.widgets.window), gio::Cancellable::NONE, {
+        let state = state.clone();
+        move |result| {
+            let Some(path) = result.ok().and_then(|file| file.path()) else {
+                return;
+            };
+            match state.store.export(&preset, &path) {
+                Ok(()) => state.toast(&tr("Voice exported")),
+                Err(err) => {
+                    log::error!("could not export the voice: {err:#}");
+                    state.toast(&tr("The voice could not be exported"));
+                }
+            }
+        }
+    });
+}
+
+fn choose_import(state: &Rc<State>) {
+    let dialog = gtk::FileDialog::builder()
+        .title(tr("Import Voice"))
+        .default_filter(&voice_file_filter())
+        .build();
+    dialog.open(Some(&state.widgets.window), gio::Cancellable::NONE, {
+        let state = state.clone();
+        move |result| {
+            if let Some(path) = result.ok().and_then(|file| file.path()) {
+                confirm_import(&state, &path);
+            }
+        }
+    });
+}
+
+/// Shows what a voice file contains and adds it if the user agrees.
+pub fn confirm_import(state: &Rc<State>, path: &std::path::Path) {
+    let preset = match PresetStore::inspect(path) {
+        Ok(preset) => preset,
+        Err(err) => {
+            log::warn!("could not read {}: {err:#}", path.display());
+            state.toast(&tr("That file is not a Transmogrify voice"));
+            return;
+        }
+    };
+    let body = match preset.voice {
+        PresetVoice::Cloned => tr("This voice imitates a recording of a person. Only add voices you have permission to use"),
+        PresetVoice::Builtin { .. } => tr("This voice uses one of the built-in speakers"),
+    };
+    let dialog = adw::AlertDialog::builder()
+        // Translators: {} is the name of a voice.
+        .heading(tr("Add “{}”?").replace("{}", &preset.name))
+        .body(body)
+        .build();
+    dialog.add_responses(&[("cancel", &tr("Cancel")), ("add", &tr("Add"))]);
+    dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("add"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(Some("add"), {
+        let state = state.clone();
+        let path = path.to_path_buf();
+        move |_, _| match state.store.import(&path) {
+            Ok(_) => {
+                state.presets.replace(state.store.list());
+                rebuild(&state);
+                state.widgets.stack.set_visible_child_name("presets");
+                state.toast(&tr("Voice added"));
+            }
+            Err(err) => {
+                log::error!("could not import the voice: {err:#}");
+                state.toast(&tr("The voice could not be added"));
+            }
+        }
+    });
+    dialog.present(Some(&state.widgets.window));
+}
+
+fn choose_picture(state: &Rc<State>, id: String) {
+    let dialog = gtk::FileDialog::builder()
+        .title(tr("Choose a Picture"))
+        .default_filter(&image_filter())
+        .build();
+    dialog.open(Some(&state.widgets.window), gio::Cancellable::NONE, {
+        let state = state.clone();
+        move |result| {
+            if let Some(path) = result.ok().and_then(|file| file.path()) {
+                set_picture(&state, &id, Some(&path));
+            }
+        }
+    });
+}
+
+fn set_picture(state: &State, id: &str, picture: Option<&std::path::Path>) {
+    let Some(mut preset) = state.presets.borrow().iter().find(|p| p.id == id).cloned() else {
+        return;
+    };
+    if let Err(err) = state.store.set_icon(&mut preset, picture) {
+        log::warn!("could not change the picture: {err:#}");
+        state.toast(&tr("That picture could not be used"));
+        return;
+    }
+    state.presets.replace(state.store.list());
+    rebuild(state);
+    refresh(state);
+}
+
+pub fn image_filter() -> gtk::FileFilter {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some(&tr("Pictures")));
+    for mime in ["image/png", "image/jpeg", "image/webp", "image/svg+xml"] {
+        filter.add_mime_type(mime);
+    }
+    filter
+}
