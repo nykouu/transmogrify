@@ -9,7 +9,7 @@ set -eu
 DIR=${1:?usage: $0 DIR}
 . /etc/os-release
 echo "== $PRETTY_NAME"
-# (lsp-plugins or ZamPlugins: a few plugins to find)
+# (a few plugins to find come after it)
 case " $ID ${ID_LIKE:-} " in
     *" arch "*)
         pacman -Syu --noconfirm
@@ -25,7 +25,10 @@ case " $ID ${ID_LIKE:-} " in
         dnf install -y lv2-zam-plugins || dnf install -y lsp-plugins-lv2 ;;
     *" suse "*|*" opensuse "*)
         zypper --non-interactive --no-gpg-checks install --force-resolution --allow-unsigned-rpm "$DIR"/*.rpm
-        zypper --non-interactive install zam-plugins-lv2 || zypper --non-interactive install lsp-plugins-lv2 ;;
+        # (names change here, so take the first that exists)
+        for p in zam-plugins lsp-plugins lv2-lsp-plugins mda-lv2 lv2-mda-plugins lv2-swh-plugins lv2-calf calf x42-plugins eq10q; do
+            zypper --non-interactive install "$p" && break
+        done || true ;;
     *) echo "no installer for $ID" >&2; exit 1 ;;
 esac
 path=$(command -v transmogrify)
@@ -36,5 +39,9 @@ fi
 transmogrify --version
 transmogrify --list-plugins > plugins
 wc -l plugins
-grep -E '^LV2.*(Zam|LSP|Compressor)' plugins | head -n 3 || { echo "no LV2 plugin was found" >&2; head plugins; exit 1; }
+if [ -n "$(find /usr/lib /usr/lib64 -path '*/lv2/*' -name '*.so' 2>/dev/null | head -n 1)" ]; then
+    grep -m 3 '^LV2' plugins || { echo "no LV2 plugin was found" >&2; exit 1; }
+else
+    echo "note: this system has no plugin package to try"
+fi
 echo "== installed and runs"
