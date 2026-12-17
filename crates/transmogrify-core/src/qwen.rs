@@ -143,6 +143,15 @@ impl Api {
 
     fn load() -> Result<Self> {
         let path = library().ok_or_else(|| anyhow!("{LIBRARY} is not installed"))?;
+        // The packaged library is built for these.
+        #[cfg(target_arch = "x86_64")]
+        if !(is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+            && is_x86_feature_detected!("f16c")
+            && is_x86_feature_detected!("bmi2"))
+        {
+            bail!("this processor is too old for Qwen3-TTS");
+        }
         // SAFETY: the file is our own build of qwentts.cpp, whose functions
         // have the types above; the version check below guards the layout.
         unsafe {
@@ -229,6 +238,12 @@ pub fn library() -> Option<PathBuf> {
         .chain(beside)
         .map(|folder| folder.join(LIBRARY))
         .find(|path| path.is_file())
+}
+
+/// Whether the library can be loaded. Does not touch the graphics card.
+pub fn check() -> Result<PathBuf> {
+    Api::get()?;
+    library().ok_or_else(|| anyhow!("{LIBRARY} is not installed"))
 }
 
 /// A voice sample as the model wants it.

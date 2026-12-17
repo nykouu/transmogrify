@@ -21,7 +21,13 @@ V=$(bash -c ". '$PKGBUILD'; echo \$pkgver")
 WORK=$(mktemp -d)
 git config --global --add safe.directory "$ROOT"
 cp "$PKGBUILD" "$WORK"/
-git -C "$ROOT" archive --format=tar.gz --prefix="$NAME-$V/" -o "$WORK/$NAME-$V.tar.gz" HEAD
+# Voices on the graphics card, if scripts/build-qwen.sh --package made it.
+set --
+for file in libqwen.so LICENSE.qwentts; do
+    [ ! -f "$ROOT/prebuilt/$file" ] || set -- "$@" --add-file="$ROOT/prebuilt/$file"
+done
+git -C "$ROOT" archive --format=tar.gz -o "$WORK/$NAME-$V.tar.gz" \
+    --prefix="$NAME-$V/prebuilt/" "$@" --prefix="$NAME-$V/" HEAD
 if [ "$(id -u)" = 0 ]; then
     chown -R builder "$WORK"
     su builder -c "cd '$WORK' && makepkg --noconfirm"

@@ -64,9 +64,9 @@ The first build also downloads the prebuilt sherpa-onnx library (about
 
 Voices made from recordings sound more natural, and answer sooner, with
 Qwen3-TTS on a graphics card (NVIDIA or AMD, through Vulkan; about 3.5 GB of
-its memory). The packages do not include it yet. Build its library once with
-`scripts/build-qwen.sh`, restart the app, and download the model in
-**Preferences → Audio**. Cloned voices and the Default Voice then use it; to
+its memory). Download the model in **Preferences → Audio**. If you built the
+app yourself, run `scripts/build-qwen.sh` once before that and restart the
+app; packages newer than 0.2.0 have the library in them. Cloned voices and the Default Voice then use it; to
 choose for one voice, right-click it and pick **Edit…**. If the graphics card
 fails, the processor takes over. `scripts/spike-qwen.py` measures its speed.
 

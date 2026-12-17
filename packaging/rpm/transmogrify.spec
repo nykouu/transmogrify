@@ -37,6 +37,9 @@ Requires:       pipewire
 # Loaded while running, for LV2 plugins
 Requires:       liblilv-0.so.0()(64bit)
 
+# A library of its own, not for other packages
+%global __provides_exclude_from ^%{_prefix}/lib/transmogrify/.*$
+
 %description
 Transmogrify listens to your microphone and publishes a virtual one that other
 apps can use, with your own voice cleaned up by filters and plugins, or another
@@ -60,15 +63,17 @@ cargo build --release --locked --offline -p transmogrify
 
 %install
 ./install.sh --prefix %{_prefix} --destdir %{buildroot}
+# (only there if it was in the source tarball, see make-sources.sh)
+echo "%{_bindir}/transmogrify" > files
+[ ! -d %{buildroot}%{_prefix}/lib/transmogrify ] || echo "%{_prefix}/lib/transmogrify" >> files
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.nykouu.Transmogrify.desktop
 %{buildroot}%{_bindir}/transmogrify --version
 
-%files
+%files -f files
 %license COPYING
 %doc README.md
-%{_bindir}/transmogrify
 %{_datadir}/applications/io.github.nykouu.Transmogrify.desktop
 %{_datadir}/metainfo/io.github.nykouu.Transmogrify.metainfo.xml
 %{_datadir}/mime/packages/io.github.nykouu.Transmogrify.xml

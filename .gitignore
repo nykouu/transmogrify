@@ -1,3 +1,5 @@
 /target
+/prebuilt
+/out
 *.mo
 .flatpak-builder/

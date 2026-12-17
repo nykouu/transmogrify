@@ -6,6 +6,8 @@
 #
 #   scripts/build-qwen.sh            # build and install
 #   scripts/build-qwen.sh --remove   # delete the library
+#   scripts/build-qwen.sh --package DIR
+#                                    # into DIR, to run on other computers too
 #
 # The models are downloaded in the app (Preferences, Audio). If
 # scripts/spike-qwen.py fetched them already, they are taken from there.
@@ -28,6 +30,11 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 
+package=
+if [ "${1:-}" = "--package" ]; then
+  package=$(realpath -m "${2:?usage: $0 --package DIR}")
+fi
+
 for tool in git cmake c++ glslc; do
   command -v "$tool" >/dev/null || { echo "not installed: $tool (see the top of $0)" >&2; exit 1; }
 done
@@ -40,13 +47,23 @@ git -C "$source" checkout --quiet "$commit"
 git -C "$source" submodule update --init --depth 1
 
 # One file with everything in it, of which only qt_* can be seen.
+flags=(-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL)
+if [ -n "$package" ]; then
+  # For any processor of the last ten years (the app checks), and needing
+  # nothing but the C library and Vulkan.
+  flags=(
+    -DGGML_NATIVE=OFF
+    -DGGML_OPENMP=OFF
+    "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL -static-libstdc++ -static-libgcc"
+  )
+fi
 cmake -S "$source" -B "$work/build-library" \
   -DCMAKE_BUILD_TYPE=Release \
   -DQWEN_SHARED=ON \
   -DGGML_VULKAN=ON \
   -DBUILD_SHARED_LIBS=OFF \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-  -DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL
+  "${flags[@]}"
 cmake --build "$work/build-library" --target qwen -j "$(nproc)"
 
 built="$work/build-library/libqwen.so"
@@ -54,6 +71,14 @@ built="$work/build-library/libqwen.so"
 if ldd "$built" | grep "not found"; then
   echo "the library needs something that is not installed" >&2
   exit 1
+fi
+if [ -n "$package" ]; then
+  install -Dm755 "$built" "$package/libqwen.so"
+  strip --strip-unneeded "$package/libqwen.so"
+  cat "$source/LICENSE" "$source/ggml/LICENSE" > "$package/LICENSE.qwentts"
+  ldd "$package/libqwen.so"
+  ls -l "$package"
+  exit 0
 fi
 # Beside it first: a running app may be using the old one.
 install -Dm755 "$built" "$library.new"

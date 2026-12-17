@@ -29,6 +29,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with: { path: dist, merge-multiple: true }
+      # (a part of the packages, not one of them)
+      - run: rm -f dist/libqwen.so dist/LICENSE.qwentts
       - name: Checksums
         working-directory: dist
         run: sha256sum * > SHA256SUMS && cat SHA256SUMS

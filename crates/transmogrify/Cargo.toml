@@ -41,3 +41,12 @@ assets = [
     ["../../data/icons/hicolor/512x512/apps/io.github.nykouu.Transmogrify.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
     ["../../README.md", "usr/share/doc/transmogrify/", "644"],
 ]
+
+# With prebuilt/libqwen.so (packaging/deb/build.sh picks this if it is there).
+[package.metadata.deb.variants.qwen]
+name = "transmogrify"
+depends = "$auto, pipewire (>= 1.0), liblilv-0-0, hicolor-icon-theme, libvulkan1"
+merge-assets.append = [
+    ["../../prebuilt/libqwen.so", "usr/lib/transmogrify/", "755"],
+    ["../../prebuilt/LICENSE.qwentts", "usr/lib/transmogrify/", "644"],
+]

@@ -28,6 +28,7 @@ on:
       - 'Cargo.lock'
       - '**/Cargo.toml'
       - 'install.sh'
+      - 'scripts/build-qwen.sh'
       - 'data/**'
 
 # A newer push to a branch replaces the run of the one before.
@@ -58,7 +59,43 @@ jobs:
             echo 'flatpak=[{"arch":"x86_64","runner":"ubuntu-latest"},{"arch":"aarch64","runner":"ubuntu-24.04-arm"}]' >> "$GITHUB_OUTPUT"
           fi
 
+  # The library for voices on the graphics card. It is the same file in every
+  # package, so it is built once, on the oldest system there is a package for,
+  # and kept until the script that builds it changes.
+  qwen:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.meta.outputs.flatpak) }}
+    name: qwen (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container: public.ecr.aws/docker/library/ubuntu:24.04
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v7
+      - name: Look for an earlier build
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: prebuilt
+          key: qwen-${{ matrix.arch }}-${{ hashFiles('scripts/build-qwen.sh') }}
+      - name: Build it
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          apt-get install -y --no-install-recommends build-essential cmake glslc libvulkan-dev spirv-headers
+          scripts/build-qwen.sh --package prebuilt
+      - name: Keep it
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: prebuilt
+          key: qwen-${{ matrix.arch }}-${{ hashFiles('scripts/build-qwen.sh') }}
+      - uses: actions/upload-artifact@v7
+        with: { name: 'qwen-${{ matrix.arch }}', path: prebuilt/* }
+
   arch:
+    needs: qwen
     runs-on: ubuntu-latest
     container: ghcr.io/archlinux/archlinux:latest
     steps:
@@ -66,12 +103,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install build dependencies
         run: packaging/arch/build.sh deps
+      - uses: actions/download-artifact@v8
+        with: { name: qwen-x86_64, path: prebuilt }
       - name: Build the Arch package
         run: packaging/arch/build.sh out
       - uses: actions/upload-artifact@v7
         with: { name: arch, path: out/* }
 
   deb:
+    needs: qwen
     runs-on: ubuntu-latest
     # The oldest system it is for, so that it runs on the newer ones too.
     container: public.ecr.aws/docker/library/ubuntu:24.04
@@ -80,6 +120,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install build dependencies
         run: packaging/deb/build.sh deps
+      - uses: actions/download-artifact@v8
+        with: { name: qwen-x86_64, path: prebuilt }
       - name: Build the .deb
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -88,6 +130,7 @@ jobs:
         with: { name: deb, path: out/* }
 
   rpm:
+    needs: qwen
     strategy:
       fail-fast: false
       matrix:
@@ -112,13 +155,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install build dependencies
         run: packaging/rpm/build.sh deps
+      - uses: actions/download-artifact@v8
+        with: { name: qwen-x86_64, path: prebuilt }
       - name: Build the .rpm
         run: packaging/rpm/build.sh out
       - uses: actions/upload-artifact@v7
         with: { name: '${{ matrix.name }}', path: out/* }
 
   flatpak:
-    needs: meta
+    needs: [meta, qwen]
     strategy:
       fail-fast: false
       matrix:
@@ -142,6 +187,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with: { name: 'qwen-${{ matrix.arch }}', path: prebuilt }
       # The action's own cache restore is broken upstream
       # (https://github.com/flatpak/flatpak-github-actions/issues/239), so
       # the build folder is restored and saved here; cache: true is only
@@ -171,6 +218,7 @@ jobs:
         with: { name: 'flatpak-${{ matrix.arch }}', path: '*.flatpak' }
 
   appimage:
+    needs: qwen
     runs-on: ubuntu-latest
     container: ghcr.io/archlinux/archlinux:latest
     steps:
@@ -179,6 +227,8 @@ jobs:
           pacman -Syu --noconfirm --needed base-devel git cargo clang wget patchelf strace xorg-server-xvfb \
             gtk4 libadwaita pipewire lilv librsvg hicolor-icon-theme
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: qwen-x86_64, path: prebuilt }
       - name: Build the AppImage (glibc bundled, see packaging/appimage/build.sh)
         run: packaging/appimage/build.sh "$PWD/out"
       - uses: actions/upload-artifact@v7

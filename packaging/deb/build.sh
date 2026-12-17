@@ -20,7 +20,11 @@ if ! command -v cargo >/dev/null; then
     . "$HOME/.cargo/env"
 fi
 command -v cargo-deb >/dev/null || cargo install --locked cargo-deb
-cargo deb --locked -p transmogrify
+if [ -f prebuilt/libqwen.so ]; then
+    cargo deb --locked -p transmogrify --variant qwen
+else
+    cargo deb --locked -p transmogrify
+fi
 dpkg-deb -I target/debian/*.deb
 mkdir -p "$OUT"
 cp target/debian/*.deb "$OUT"/

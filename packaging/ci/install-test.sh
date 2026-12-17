@@ -50,4 +50,9 @@ if [ -n "$(find /usr/lib /usr/lib64 -path '*/lv2/*' -name '*.so' 2>/dev/null | h
 else
     echo "note: this system has no plugin package to try"
 fi
+if [ -f /usr/lib/transmogrify/libqwen.so ]; then
+    transmogrify --check-qwen
+else
+    echo "note: built without Qwen3-TTS"
+fi
 echo "== installed and runs"

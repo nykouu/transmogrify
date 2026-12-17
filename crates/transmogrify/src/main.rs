@@ -129,6 +129,14 @@ fn run_without_window() -> Option<glib::ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first()?.as_str() {
         "--version" => println!("Transmogrify {}", env!("CARGO_PKG_VERSION")),
+        // For testing packages.
+        "--check-qwen" => match transmogrify_core::qwen::check() {
+            Ok(path) => println!("{} can be loaded", path.display()),
+            Err(err) => {
+                eprintln!("transmogrify: {err:#}");
+                return Some(glib::ExitCode::FAILURE);
+            }
+        },
         "--list-plugins" => {
             for plugin in transmogrify_plugins::scan(|_| {}) {
                 println!(

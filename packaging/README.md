@@ -54,6 +54,9 @@ packaging/ci/install-test.sh out                               # install and try
 - Every build links in sherpa-onnx's prebuilt static library, which its crate
   downloads. The RPM build is offline, so `make-sources.sh` gets it first. When
   the crate is updated, change `%global sherpa` in the spec too.
+- `libqwen.so` (voices on the graphics card) is built once by the `qwen` job
+  and put into every package. Builds by hand leave it out, unless
+  `scripts/build-qwen.sh --package prebuilt` was run first.
 - lilv is loaded while running (for LV2 plugins), so each package names it.
 - **Flatpak:** sees plugins in your home folder and the ones installed as Linux
   Audio Flatpaks, not those in `/usr`. yabridge does not work in it, because

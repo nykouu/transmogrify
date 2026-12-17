@@ -40,10 +40,17 @@ export OUTPATH="$OUT"
 export OUTNAME="Transmogrify-$VERSION-$ARCH.AppImage"
 export DEPLOY_PIPEWIRE=1
 # lilv is loaded while running, so it has to be named.
-./quick-sharun /usr/bin/transmogrify /usr/lib/liblilv-0.so*
+set -- /usr/bin/transmogrify /usr/lib/liblilv-0.so*
+if [ -f /usr/lib/transmogrify/libqwen.so ]; then
+    set -- "$@" /usr/lib/transmogrify/libqwen.so
+    export DEPLOY_VULKAN=1
+fi
+./quick-sharun "$@"
 # Plugins run in a second copy of the program. Started through the bundled
 # loader, /proc/self/exe is not the program, so say where it is.
 echo 'TRANSMOGRIFY_PLUGIN_HOST=${SHARUN_DIR}/bin/transmogrify' >> AppDir/.env
+qwen=$(cd AppDir && find . -name libqwen.so | head -n 1)
+[ -z "$qwen" ] || echo "TRANSMOGRIFY_QWEN=\${SHARUN_DIR}/${qwen#./}" >> AppDir/.env
 ./quick-sharun --make-appimage
 # Starts it under a virtual display and fails the build if it crashes.
 ./quick-sharun --test "$OUT/$OUTNAME"

@@ -11,7 +11,8 @@ depends=('gtk4>=4.14' 'libadwaita>=1.5' 'pipewire>=1.0' 'hicolor-icon-theme'
          # loaded while running, for LV2 plugins
          'lilv')
 makedepends=('cargo' 'git' 'clang' 'pkgconf')
-optdepends=('yabridge: Windows plugins')
+optdepends=('yabridge: Windows plugins'
+            'vulkan-driver: more natural voices on the graphics card')
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')

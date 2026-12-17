@@ -35,3 +35,8 @@ install -D -m 0644 "$HERE/data/icons/$ID.svg" "$SHARE/icons/hicolor/scalable/app
 for size in 64 128 256 512; do
     install -D -m 0644 "$HERE/data/icons/hicolor/${size}x${size}/apps/$ID.png" "$SHARE/icons/hicolor/${size}x${size}/apps/$ID.png"
 done
+# Voices on the graphics card, if scripts/build-qwen.sh --package made it.
+if [ -f "$HERE/prebuilt/libqwen.so" ]; then
+    install -D -m 0755 "$HERE/prebuilt/libqwen.so" "$DESTDIR$PREFIX/lib/transmogrify/libqwen.so"
+    install -D -m 0644 "$HERE/prebuilt/LICENSE.qwentts" "$DESTDIR$PREFIX/lib/transmogrify/LICENSE.qwentts"
+fi

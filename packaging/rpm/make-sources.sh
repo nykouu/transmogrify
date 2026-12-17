@@ -10,7 +10,13 @@ OUT=${1:-$HOME/rpmbuild/SOURCES}
 VERSION=$(sed -n 's/^Version: *//p' "$ROOT/packaging/rpm/transmogrify.spec")
 mkdir -p "$OUT"
 cd "$ROOT"
-git archive --format=tar.gz --prefix="transmogrify-$VERSION/" -o "$OUT/transmogrify-$VERSION.tar.gz" HEAD
+# Voices on the graphics card, if scripts/build-qwen.sh --package made it.
+set --
+for file in libqwen.so LICENSE.qwentts; do
+    [ ! -f "$ROOT/prebuilt/$file" ] || set -- "$@" --add-file="$ROOT/prebuilt/$file"
+done
+git archive --format=tar.gz -o "$OUT/transmogrify-$VERSION.tar.gz" \
+    --prefix="transmogrify-$VERSION/prebuilt/" "$@" --prefix="transmogrify-$VERSION/" HEAD
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cargo vendor --quiet --locked --versioned-dirs "$tmp/vendor" >/dev/null
