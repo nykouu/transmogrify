@@ -85,6 +85,9 @@ pub struct Soundboard {
     pub volume: f32,
     /// Play sounds on the user's own speakers even without monitoring.
     pub hear: bool,
+    /// The music played while no voice is used.
+    #[serde(rename = "plain-music", skip_serializing_if = "Option::is_none")]
+    pub plain_music: Option<Music>,
     /// The music of the Default Voice; presets have their own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub music: Option<Music>,
@@ -99,6 +102,7 @@ impl Default for Soundboard {
         Self {
             volume: 0.7,
             hear: true,
+            plain_music: None,
             music: None,
             sounds: Vec::new(),
             dir: PathBuf::new(),

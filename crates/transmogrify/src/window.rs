@@ -11,10 +11,12 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use transmogrify_core::audio::{AudioConfig, AudioEngine, LinkState, OutputSource};
 use transmogrify_core::chain::ChainConfig;
-use transmogrify_core::models::{missing_packages, models_dir, stt_installed};
+use transmogrify_core::models::{
+    missing_filter_packages, missing_packages, models_dir, stt_installed,
+};
 use transmogrify_core::osc::{OscCommand, OscServer, OscStatus};
 use transmogrify_core::pipeline::{Pipeline, PipelineEvent, VoiceSelection};
-use transmogrify_core::presets::{Preset, PresetStore};
+use transmogrify_core::presets::{ActiveVoice, Preset, PresetStore};
 use transmogrify_core::settings::Settings;
 use transmogrify_core::sounds::Soundboard;
 use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
@@ -41,6 +43,8 @@ const CSS: &str = "
 /// Whether the transformed voice can be used.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum VoiceStatus {
+    /// No voice is wanted; nothing is loaded.
+    Off,
     /// Models are missing or the voice failed.
     Unavailable,
     /// Models are loading.
@@ -72,8 +76,11 @@ pub struct State {
     speaking: Cell<bool>,
     quiet_ticks: Cell<u32>,
     pub presets: RefCell<Vec<Preset>>,
-    /// Id of the active preset; `None` is the default voice.
-    pub active: RefCell<Option<String>>,
+    pub active: RefCell<ActiveVoice>,
+    /// A voice is previewed although none is active.
+    previewing: Cell<bool>,
+    /// The voice starts as soon as the last one has stopped.
+    start_pending: Cell<bool>,
     pub voice_status: Cell<VoiceStatus>,
     pub source: Cell<OutputSource>,
     /// Smoothed output level driving the ring (0.0 to 1.0).
@@ -117,8 +124,22 @@ impl State {
 
     pub fn active_preset(&self) -> Option<Preset> {
         let active = self.active.borrow();
-        let id = active.as_ref()?;
-        self.presets.borrow().iter().find(|p| &p.id == id).cloned()
+        let presets = self.presets.borrow();
+        presets.iter().find(|p| active.is_preset(&p.id)).cloned()
+    }
+
+    /// What the active voice is called.
+    pub fn voice_name(&self) -> String {
+        match &*self.active.borrow() {
+            ActiveVoice::None => tr("None"),
+            ActiveVoice::Default => tr("Default Voice"),
+            ActiveVoice::Preset(id) => self
+                .presets
+                .borrow()
+                .iter()
+                .find(|p| &p.id == id)
+                .map_or_else(String::new, |p| p.name.clone()),
+        }
     }
 
     /// The voice settings for the active preset (or the default voice).
@@ -433,6 +454,8 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         pipeline: RefCell::new(None),
         presets: RefCell::new(store.list()),
         active: RefCell::new(store.active()),
+        previewing: Cell::new(false),
+        start_pending: Cell::new(false),
         store,
         processing: RefCell::new(ChainConfig::load(settings.noise_suppression)),
         processing_view,
@@ -446,7 +469,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         game_muted: Cell::new(false),
         speaking: Cell::new(false),
         quiet_ticks: Cell::new(0),
-        voice_status: Cell::new(VoiceStatus::Unavailable),
+        voice_status: Cell::new(VoiceStatus::Off),
         source: Cell::new(OutputSource::Passthrough),
         ring_level: Cell::new(0.0),
         input_level: Cell::new(0.0),
@@ -511,6 +534,11 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
     voice_action.connect_activate({
         let state = state.clone();
         move |_, _| {
+            if state.active.borrow().is_none() {
+                // Nothing to switch to yet.
+                state.widgets.stack.set_visible_child_name("presets");
+                return;
+            }
             let next = match state.source.get() {
                 OutputSource::Passthrough if state.voice_status.get() == VoiceStatus::Ready => {
                     OutputSource::Voice
@@ -534,13 +562,15 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
     let download_action = gio::SimpleAction::new("download-models", None);
     download_action.connect_activate({
         let state = state.clone();
-        move |_, _| downloads::present(&state)
+        move |_, _| downloads::present(&state, false)
     });
     window.add_action(&download_action);
-    state
-        .widgets
-        .banner
-        .set_action_name(Some("win.download-models"));
+    let filters_action = gio::SimpleAction::new("download-filters", None);
+    filters_action.connect_activate({
+        let state = state.clone();
+        move |_, _| downloads::present(&state, true)
+    });
+    window.add_action(&filters_action);
 
     let tour_action = gio::SimpleAction::new("tour", None);
     tour_action.connect_activate({
@@ -679,6 +709,14 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
                 return glib::ControlFlow::Break;
             };
 
+            if state.start_pending.get() {
+                if let Some(engine) = state.engine.borrow().as_ref() {
+                    start_pipeline(&state, engine);
+                }
+                if !state.start_pending.get() {
+                    refresh(&state);
+                }
+            }
             if handle_pipeline_events(&state, app.upgrade().as_ref()) {
                 refresh(&state);
             }
@@ -751,9 +789,8 @@ fn tray_state(state: &State) -> TrayState {
     TrayState {
         muted: state.muted.get(),
         voice: state.source.get() == OutputSource::Voice,
-        voice_name: state
-            .active_preset()
-            .map_or_else(|| tr("Default Voice"), |preset| preset.name),
+        can_switch: !state.active.borrow().is_none(),
+        voice_name: state.voice_name(),
     }
 }
 
@@ -782,12 +819,25 @@ fn handle_tray(state: &State, app: Option<&adw::Application>) {
     }
 }
 
-/// Starts speech recognition and the voice backend if the speech model is
-/// installed; otherwise explains what is missing.
+/// Starts speech recognition and the voice backend if a voice is wanted and
+/// the speech model is installed; otherwise explains what is missing.
 fn start_pipeline(state: &State, engine: &AudioEngine) {
-    state.voice_status.set(VoiceStatus::Unavailable);
     let banner = &state.widgets.banner;
     let root = models_dir();
+    state.start_pending.set(false);
+    if state.active.borrow().is_none() {
+        state.voice_status.set(VoiceStatus::Off);
+        let missing = !missing_filter_packages(&root).is_empty();
+        if missing {
+            banner.set_title(&tr("The microphone filters need a small download"));
+            banner.set_button_label(Some(&tr("Download…")));
+            banner.set_action_name(Some("win.download-filters"));
+        }
+        banner.set_revealed(missing);
+        return;
+    }
+    state.voice_status.set(VoiceStatus::Unavailable);
+    banner.set_action_name(Some("win.download-models"));
     if !stt_installed(&root) {
         log::warn!("voice unavailable: no speech model in {}", root.display());
         banner.set_title(&tr("Voice models are not installed yet"));
@@ -796,11 +846,16 @@ fn start_pipeline(state: &State, engine: &AudioEngine) {
         return;
     }
     let Some(io) = engine.take_pipeline_io() else {
+        // The last one is still stopping.
+        state.start_pending.set(true);
+        state.voice_status.set(VoiceStatus::Loading);
+        banner.set_revealed(false);
         return;
     };
     match Pipeline::start(io, &root, state.selection()) {
         Ok(pipeline) => {
             pipeline.set_pause(state.settings.borrow().pause);
+            pipeline.set_speaking(state.source.get() == OutputSource::Voice);
             state.hearing.set(false);
             state.pipeline.replace(Some(pipeline));
             state.voice_status.set(VoiceStatus::Loading);
@@ -821,6 +876,63 @@ fn start_pipeline(state: &State, engine: &AudioEngine) {
     }
 }
 
+/// Unloads speech recognition and the voice if no voice is wanted.
+fn stop_unneeded(state: &State) {
+    if !state.active.borrow().is_none() || state.previewing.get() {
+        return;
+    }
+    state.start_pending.set(false);
+    if let Some(pipeline) = state.pipeline.take() {
+        if let Some(engine) = state.engine.borrow().as_ref() {
+            engine.retire_pipeline(pipeline);
+        }
+    }
+    state.hearing.set(false);
+    state.latency.set(None);
+}
+
+/// Speaks a test line with `selection` on the user's speakers only. Loads
+/// what that takes if no voice is in use; see [`end_preview`]. Returns false
+/// if it cannot be done.
+pub fn preview(state: &State, text: &str, selection: VoiceSelection) -> bool {
+    if state.pipeline.borrow().is_none() && state.active.borrow().is_none() {
+        let io = state
+            .engine
+            .borrow()
+            .as_ref()
+            .and_then(|engine| engine.take_pipeline_io());
+        let Some(io) = io else {
+            return false;
+        };
+        match Pipeline::start(io, &models_dir(), selection.clone()) {
+            Ok(pipeline) => {
+                // It stays if the new voice is then used.
+                pipeline.set_pause(state.settings.borrow().pause);
+                state.previewing.set(true);
+                state.pipeline.replace(Some(pipeline));
+            }
+            Err(err) => {
+                log::error!("could not start the preview: {err:#}");
+                return false;
+            }
+        }
+    }
+    match state.pipeline.borrow().as_ref() {
+        Some(pipeline) => {
+            pipeline.preview(text, selection);
+            true
+        }
+        None => false,
+    }
+}
+
+/// No more previews are coming.
+pub fn end_preview(state: &State) {
+    if state.previewing.replace(false) {
+        stop_unneeded(state);
+    }
+}
+
 /// Applies pipeline events to the state. Returns true if anything changed.
 fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool {
     let mut changed = false;
@@ -831,10 +943,14 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
             changed = true;
             match event {
                 PipelineEvent::Ready => {}
+                // Only a preview; the active voice is still none.
+                PipelineEvent::VoiceReady if state.active.borrow().is_none() => {}
                 PipelineEvent::VoiceReady => state.voice_status.set(VoiceStatus::Ready),
                 PipelineEvent::VoiceFailed(message) => {
                     log::warn!("voice unavailable: {message}");
-                    state.voice_status.set(VoiceStatus::Unavailable);
+                    if !state.active.borrow().is_none() {
+                        state.voice_status.set(VoiceStatus::Unavailable);
+                    }
                     lost_voice = true;
                     state.toast(&tr(
                         "This voice’s model is not installed. Download it from the menu",
@@ -888,8 +1004,15 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
     }
     if let Some(message) = failed {
         log::error!("voice pipeline failed: {message}");
-        state.pipeline.replace(None);
-        state.voice_status.set(VoiceStatus::Unavailable);
+        let pipeline = state.pipeline.take();
+        if let (Some(pipeline), Some(engine)) = (pipeline, state.engine.borrow().as_ref()) {
+            engine.retire_pipeline(pipeline);
+        }
+        state.voice_status.set(if state.active.borrow().is_none() {
+            VoiceStatus::Off
+        } else {
+            VoiceStatus::Unavailable
+        });
     }
     changed
 }
@@ -957,23 +1080,35 @@ fn handle_osc_commands(state: &State) {
     }
     for command in commands {
         match command {
-            OscCommand::PresetIndex(0) => activate_preset(state, None),
             OscCommand::PresetIndex(index) => {
-                let id = state.presets.borrow().get(index - 1).map(|p| p.id.clone());
-                if let Some(id) = id {
-                    activate_preset(state, Some(&id));
+                let voice = match index {
+                    0 => Some(ActiveVoice::None),
+                    1 => Some(ActiveVoice::Default),
+                    _ => state
+                        .presets
+                        .borrow()
+                        .get(index - 2)
+                        .map(|p| ActiveVoice::Preset(p.id.clone())),
+                };
+                if let Some(voice) = voice {
+                    activate_voice(state, voice);
                 }
             }
             OscCommand::PresetName(name) => {
                 let wanted = name.to_lowercase();
-                let id = state
+                let preset = state
                     .presets
                     .borrow()
                     .iter()
                     .find(|p| p.name.to_lowercase() == wanted)
-                    .map(|p| p.id.clone());
-                if let Some(id) = id {
-                    activate_preset(state, Some(&id));
+                    .map(|p| ActiveVoice::Preset(p.id.clone()));
+                let voice = preset.or(match wanted.as_str() {
+                    "none" => Some(ActiveVoice::None),
+                    "default voice" | "default" => Some(ActiveVoice::Default),
+                    _ => None,
+                });
+                if let Some(voice) = voice {
+                    activate_voice(state, voice);
                 }
             }
             OscCommand::Mute(muted) => set_muted(state, muted.unwrap_or(!state.muted.get())),
@@ -1055,21 +1190,37 @@ pub fn set_source(state: &State, source: OutputSource) {
     }
 }
 
-/// Makes a preset (or with `None`, the default voice) the active voice and
-/// switches to it.
-pub fn activate_preset(state: &State, id: Option<&str>) {
-    state.active.replace(id.map(str::to_string));
-    state.store.set_active(id);
-    if let Some(pipeline) = state.pipeline.borrow().as_ref() {
-        state.voice_status.set(VoiceStatus::Loading);
-        pipeline.set_voice(state.selection());
+/// Makes a voice the active one and switches to it.
+pub fn activate_voice(state: &State, voice: ActiveVoice) {
+    state.store.set_active(&voice);
+    let none = voice.is_none();
+    state.active.replace(voice);
+    if none {
+        set_source(state, OutputSource::Passthrough);
+        stop_unneeded(state);
+        if let Some(engine) = state.engine.borrow().as_ref() {
+            start_pipeline(state, engine);
+        }
+    } else {
+        let running = match state.pipeline.borrow().as_ref() {
+            Some(pipeline) => {
+                state.voice_status.set(VoiceStatus::Loading);
+                pipeline.set_voice(state.selection());
+                true
+            }
+            None => false,
+        };
+        if !running {
+            if let Some(engine) = state.engine.borrow().as_ref() {
+                start_pipeline(state, engine);
+            }
+        }
         // Selecting a voice means wanting to use it: go live with it.
-        set_source(state, OutputSource::Voice);
+        if state.voice_status.get() == VoiceStatus::Loading {
+            set_source(state, OutputSource::Voice);
+        }
     }
-    let name = state
-        .active_preset()
-        .map_or_else(|| tr("Default Voice"), |p| p.name);
-    osc_send(state, OscStatus::Preset(name));
+    osc_send(state, OscStatus::Preset(state.voice_name()));
     presets_view::rebuild(state);
     sounds_view::voice_changed(state);
     refresh(state);
@@ -1081,9 +1232,8 @@ pub fn refresh(state: &State) {
     let widgets = &state.widgets;
     let voice_live = state.source.get() == OutputSource::Voice;
     let preset = state.active_preset();
-    let voice_name = preset
-        .as_ref()
-        .map_or_else(|| tr("Default Voice"), |p| p.name.clone());
+    let voice_name = state.voice_name();
+    let off = state.active.borrow().is_none();
 
     if voice_live {
         widgets.name.set_label(&voice_name);
@@ -1095,7 +1245,9 @@ pub fn refresh(state: &State) {
             .and_then(|path| gdk::Texture::from_filename(path).ok());
         widgets.avatar.set_custom_image(texture.as_ref());
     } else {
-        widgets.name.set_label(&tr("Passthrough"));
+        widgets
+            .name
+            .set_label(&if off { voice_name } else { tr("Passthrough") });
         widgets.avatar.set_text(None);
         widgets.avatar.set_show_initials(false);
         widgets.avatar.set_custom_image(gdk::Paintable::NONE);
@@ -1103,6 +1255,7 @@ pub fn refresh(state: &State) {
 
     let status = state.voice_status.get();
     widgets.hint.set_label(&match status {
+        VoiceStatus::Off => tr("Your real voice, with processing only"),
         VoiceStatus::Ready => tr("Click icon to toggle voice"),
         VoiceStatus::Loading => tr("Loading the voice…"),
         VoiceStatus::Unavailable if voice_live => {
@@ -1110,14 +1263,17 @@ pub fn refresh(state: &State) {
         }
         VoiceStatus::Unavailable => tr("Your real voice is passed through"),
     });
-    widgets.toggle.set_tooltip_text(Some(&if voice_live {
+    widgets.toggle.set_tooltip_text(Some(&if off {
+        tr("Choose a Voice")
+    } else if voice_live {
         tr("Use Real Voice")
     } else {
         tr("Use Voice")
     }));
     widgets
         .toggle
-        .set_sensitive(status == VoiceStatus::Ready || voice_live);
+        .set_sensitive(off || status == VoiceStatus::Ready || voice_live);
+    widgets.say_box.set_visible(!off);
     widgets.say_box.set_sensitive(status == VoiceStatus::Ready);
 
     widgets.previous.set_label(&state.previous_line.borrow());

@@ -23,6 +23,8 @@ pub enum TrayCommand {
 pub struct TrayState {
     pub muted: bool,
     pub voice: bool,
+    /// There is a transformed voice to switch to.
+    pub can_switch: bool,
     pub voice_name: String,
 }
 
@@ -79,10 +81,11 @@ impl ksni::Tray for Icon {
             }
             .into()
         };
-        let check = |label: String, checked, command| -> MenuItem<Self> {
+        let check = |label: String, checked, enabled, command| -> MenuItem<Self> {
             CheckmarkItem {
                 label,
                 checked,
+                enabled,
                 activate: Box::new(move |icon: &mut Self| icon.send(command)),
                 ..Default::default()
             }
@@ -94,9 +97,10 @@ impl ksni::Tray for Icon {
             check(
                 tr("Transformed Voice"),
                 self.state.voice,
+                self.state.can_switch,
                 TrayCommand::ToggleVoice,
             ),
-            check(tr("Mute"), self.state.muted, TrayCommand::ToggleMute),
+            check(tr("Mute"), self.state.muted, true, TrayCommand::ToggleMute),
             MenuItem::Separator,
             item(tr("Quit"), TrayCommand::Quit),
         ]

@@ -10,6 +10,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use transmogrify_core::audio::AudioEngine;
+use transmogrify_core::presets::ActiveVoice;
 use transmogrify_core::sounds::{self, Music, SoundCommand, SoundEvent};
 
 use crate::i18n::tr;
@@ -352,46 +353,48 @@ pub fn save(state: &State) {
 
 // ── The music of each voice ─────────────────────────────────────────────────
 
-/// The voice whose music is shown and played; `None` is the Default Voice.
-fn active_id(state: &State) -> Option<String> {
-    state.active_preset().map(|preset| preset.id)
+/// The voice whose music is shown and played.
+fn active_id(state: &State) -> ActiveVoice {
+    state.active.borrow().clone()
 }
 
 /// Changes a voice's music. Nothing happens if the voice is gone.
 fn with_music<R>(
     state: &State,
-    id: &Option<String>,
+    id: &ActiveVoice,
     change: impl FnOnce(&mut Option<Music>) -> R,
 ) -> Option<R> {
     match id {
-        Some(id) => {
+        ActiveVoice::Preset(id) => {
             let mut presets = state.presets.borrow_mut();
             let preset = presets.iter_mut().find(|p| &p.id == id)?;
             state.sounds_view.unsaved.borrow_mut().insert(id.clone());
             Some(change(&mut preset.music))
         }
-        None => Some(change(&mut state.sounds.borrow_mut().music)),
+        ActiveVoice::Default => Some(change(&mut state.sounds.borrow_mut().music)),
+        ActiveVoice::None => Some(change(&mut state.sounds.borrow_mut().plain_music)),
     }
 }
 
 /// The folder a voice's music lies in.
-fn music_dir(state: &State, id: &Option<String>) -> PathBuf {
+fn music_dir(state: &State, id: &ActiveVoice) -> PathBuf {
     match id {
-        Some(id) => state.store.folder(id),
-        None => state.sounds.borrow().dir().to_path_buf(),
+        ActiveVoice::Preset(id) => state.store.folder(id),
+        _ => state.sounds.borrow().dir().to_path_buf(),
     }
 }
 
 /// The active voice's music.
 fn music(state: &State) -> Option<Music> {
-    match state.active_preset() {
-        Some(preset) => preset.music,
-        None => state.sounds.borrow().music.clone(),
+    match &*state.active.borrow() {
+        ActiveVoice::Preset(_) => state.active_preset()?.music,
+        ActiveVoice::Default => state.sounds.borrow().music.clone(),
+        ActiveVoice::None => state.sounds.borrow().plain_music.clone(),
     }
 }
 
 /// Gives a voice other music, or none, and deletes the old file.
-fn set_music(state: &State, id: &Option<String>, new: Option<Music>) {
+fn set_music(state: &State, id: &ActiveVoice, new: Option<Music>) {
     let dir = music_dir(state, id);
     let kept = new.clone();
     match with_music(state, id, |music| std::mem::replace(music, new)) {
@@ -524,9 +527,7 @@ pub fn tick(state: &State) {
 pub fn show_music(state: &State) {
     let view = &state.sounds_view;
     let track = music(state);
-    let voice = state
-        .active_preset()
-        .map_or_else(|| tr("Default Voice"), |preset| preset.name);
+    let voice = state.voice_name();
     view.music_group
         .set_description(Some(&glib::markup_escape_text(
             // Translators: {} is the name of a voice.
@@ -718,7 +719,11 @@ fn choose(state: &Rc<State>, music: bool) {
 /// Copies files into the soundboard, without blocking the window.
 pub fn add(state: &Rc<State>, paths: Vec<PathBuf>, music: bool) {
     // The voice may change while files are copied.
-    let voice = if music { active_id(state) } else { None };
+    let voice = if music {
+        active_id(state)
+    } else {
+        ActiveVoice::None
+    };
     let dir = music_dir(state, &voice);
     let state = state.clone();
     glib::spawn_future_local(async move {

@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use transmogrify_core::presets::{Preset, PresetStore, PresetVoice, EXPORT_EXTENSION};
+use transmogrify_core::presets::{ActiveVoice, Preset, PresetStore, PresetVoice, EXPORT_EXTENSION};
 
 use crate::i18n::tr;
-use crate::window::{activate_preset, refresh, State};
+use crate::window::{activate_voice, refresh, State};
 
 const CARD_AVATAR: i32 = 64;
 
@@ -22,7 +22,7 @@ pub fn install_actions(state: &Rc<State>) {
             let id = id
                 .and_then(|v| v.str().map(str::to_string))
                 .unwrap_or_default();
-            activate_preset(&state, (!id.is_empty()).then_some(id.as_str()));
+            activate_voice(&state, ActiveVoice::parse(&id));
             state.widgets.stack.set_visible_child_name("voice");
         }
     });
@@ -130,24 +130,22 @@ pub fn rebuild(state: &State) {
     grid.remove_all();
 
     let active = state.active.borrow().clone();
-    grid.insert(
-        &card(
-            state,
-            None,
-            &tr("Default Voice"),
-            &tr("Built in"),
-            active.is_none(),
-        ),
-        -1,
-    );
+    for (voice, name, kind) in [
+        (ActiveVoice::None, tr("None"), tr("Processing only")),
+        (ActiveVoice::Default, tr("Default Voice"), tr("Built in")),
+    ] {
+        let is_active = active == voice;
+        grid.insert(&card(state, &voice, None, &name, &kind, is_active), -1);
+    }
     for preset in state.presets.borrow().iter() {
         let kind = match preset.voice {
             PresetVoice::Cloned => tr("Cloned"),
             PresetVoice::Builtin { .. } => tr("Built-in voice"),
         };
-        let is_active = active.as_deref() == Some(preset.id.as_str());
+        let is_active = active.is_preset(&preset.id);
+        let voice = ActiveVoice::Preset(preset.id.clone());
         grid.insert(
-            &card(state, Some(preset), &preset.name, &kind, is_active),
+            &card(state, &voice, Some(preset), &preset.name, &kind, is_active),
             -1,
         );
     }
@@ -156,6 +154,7 @@ pub fn rebuild(state: &State) {
 
 fn card(
     state: &State,
+    voice: &ActiveVoice,
     preset: Option<&Preset>,
     name: &str,
     kind: &str,
@@ -164,7 +163,7 @@ fn card(
     let avatar = adw::Avatar::builder()
         .size(CARD_AVATAR)
         .text(name)
-        .show_initials(true)
+        .show_initials(!voice.is_none())
         .build();
     if let Some(texture) = preset
         .and_then(|p| state.store.icon_path(p))
@@ -193,7 +192,6 @@ fn card(
             .build(),
     );
 
-    let id = preset.map(|p| p.id.as_str()).unwrap_or_default();
     let button = gtk::Button::builder()
         .child(&content)
         .css_classes(if active {
@@ -202,7 +200,7 @@ fn card(
             vec!["card", "preset-card"]
         })
         .action_name("win.use-preset")
-        .action_target(&id.to_variant())
+        .action_target(&voice.key().to_variant())
         .build();
 
     // Saved voices get a context menu (right-click or long press).
@@ -308,9 +306,9 @@ fn confirm_delete(state: &Rc<State>, id: &str) {
                 return;
             }
             state.presets.replace(state.store.list());
-            if state.active.borrow().as_deref() == Some(preset.id.as_str()) {
-                // Fall back to the default voice.
-                activate_preset(&state, None);
+            let was_active = state.active.borrow().is_preset(&preset.id);
+            if was_active {
+                activate_voice(&state, ActiveVoice::None);
             } else {
                 rebuild(&state);
             }
@@ -392,7 +390,7 @@ fn edit(state: &Rc<State>, id: &str) {
             }
             state.presets.replace(state.store.list());
             // Apply the change right away if this voice is in use.
-            if state.active.borrow().as_deref() == Some(edited.id.as_str()) {
+            if state.active.borrow().is_preset(&edited.id) {
                 crate::window::reapply_voice(&state);
             }
             rebuild(&state);

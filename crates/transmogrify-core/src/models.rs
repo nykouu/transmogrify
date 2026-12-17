@@ -139,6 +139,15 @@ pub fn missing_packages(root: &Path) -> Vec<ModelPackage> {
         .collect()
 }
 
+/// The packages some microphone filters need, which are small, that are not
+/// installed under `root` yet.
+pub fn missing_filter_packages(root: &Path) -> Vec<ModelPackage> {
+    let wanted = [DENOISER_MODEL, VOICE_LOCK_ENROLL, VOICE_LOCK_CHUNK];
+    let mut missing = missing_packages(root);
+    missing.retain(|package| wanted.contains(&package.name));
+    missing
+}
+
 /// Counts bytes as they are read and stops when cancelled.
 struct Progress<'a, R, F> {
     inner: R,

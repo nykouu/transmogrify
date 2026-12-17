@@ -10,13 +10,13 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use transmogrify_core::models::{models_dir, voice_installed};
 use transmogrify_core::pipeline::VoiceSelection;
-use transmogrify_core::presets::NewVoice;
+use transmogrify_core::presets::{ActiveVoice, NewVoice};
 use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
 use transmogrify_core::{wav, SAMPLE_RATE};
 
 use crate::i18n::tr;
 use crate::presets_view::{self, image_filter};
-use crate::window::{activate_preset, State};
+use crate::window::{activate_voice, end_preview, preview, State};
 
 /// Supertonic ships ten speakers.
 const BUILTIN_SPEAKERS: i32 = 10;
@@ -39,6 +39,10 @@ pub fn present(state: &Rc<State>) {
         .build();
     let nav = adw::NavigationView::new();
     dialog.set_child(Some(&nav));
+    dialog.connect_closed({
+        let state = state.clone();
+        move |_| end_preview(&state)
+    });
     let draft = Rc::new(Draft::default());
 
     let root = models_dir();
@@ -529,13 +533,12 @@ fn builtin_selection(speaker: i32) -> VoiceSelection {
 
 /// Speaks a test line on the user's speakers only.
 fn play_preview(state: &State, selection: VoiceSelection) {
-    match state.pipeline.borrow().as_ref() {
-        Some(pipeline) => {
-            pipeline.preview(&tr("This is how your new voice sounds."), selection);
-            state.toast(&tr("Preparing the preview…"));
-        }
-        None => state.toast(&tr("The voice is not available")),
-    }
+    let text = tr("This is how your new voice sounds.");
+    state.toast(&if preview(state, &text, selection) {
+        tr("Preparing the preview…")
+    } else {
+        tr("The voice is not available")
+    });
 }
 
 fn save(state: &Rc<State>, dialog: &adw::Dialog, draft: &Draft, name: &str, voice: NewVoice) {
@@ -543,7 +546,7 @@ fn save(state: &Rc<State>, dialog: &adw::Dialog, draft: &Draft, name: &str, voic
     match state.store.create(name, voice, 1.0, picture.as_deref()) {
         Ok(preset) => {
             state.presets.replace(state.store.list());
-            activate_preset(state, Some(&preset.id));
+            activate_voice(state, ActiveVoice::Preset(preset.id.clone()));
             presets_view::rebuild(state);
             state.widgets.stack.set_visible_child_name("voice");
             dialog.close();

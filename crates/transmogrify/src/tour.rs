@@ -68,7 +68,7 @@ pub fn present(state: &Rc<State>) {
 
     // ── 3. Voices ─────────────────────────────────────────────────────────
     let voices_text = if stt_installed(&models_dir()) {
-        tr("Click the big icon to switch between your real voice and the transformed one. Make your own voices in the Presets tab, from a short recording or a built-in voice")
+        tr("You start with your real voice. Pick another one in the Presets tab, or make your own from a short recording. Then click the big icon to switch between that voice and your real one")
     } else {
         tr("The voice models are not installed yet. Use the Download button in the main window. Until then your real voice is passed through")
     };

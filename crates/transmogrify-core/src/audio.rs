@@ -29,6 +29,7 @@ use pw::spa::pod::Pod;
 use pw::stream::{StreamBox, StreamFlags, StreamState};
 
 use crate::chain::{Chain, ChainCommand, ChainConfig, ChainEvent, Levels, StageLevels};
+use crate::pipeline::Pipeline;
 use crate::sounds::{self, Player, SoundCommand, SoundEvent};
 use crate::SAMPLE_RATE;
 
@@ -212,7 +213,7 @@ pub struct AudioEngine {
     chain_events: Mutex<mpsc::Receiver<ChainEvent>>,
     levels: Levels,
     config: AudioConfig,
-    pipeline_io: Mutex<Option<PipelineIo>>,
+    pipeline_io: Arc<Mutex<Option<PipelineIo>>>,
     recorder: Mutex<rtrb::Consumer<f32>>,
     preview: Mutex<rtrb::Producer<f32>>,
     player: Player,
@@ -292,10 +293,10 @@ impl AudioEngine {
                 chain_events: Mutex::new(chain_events),
                 levels,
                 config,
-                pipeline_io: Mutex::new(Some(PipelineIo {
+                pipeline_io: Arc::new(Mutex::new(Some(PipelineIo {
                     mic: tap_rx,
                     voice: voice_tx,
-                })),
+                }))),
                 recorder: Mutex::new(record_rx),
                 preview: Mutex::new(preview_tx),
                 player,
@@ -442,8 +443,28 @@ impl AudioEngine {
         }
     }
 
+    /// Stops a pipeline in the background, which frees its models, and takes
+    /// the audio ends back for the next one.
+    pub fn retire_pipeline(&self, mut pipeline: Pipeline) {
+        let slot = self.pipeline_io.clone();
+        std::thread::spawn(move || {
+            let io = pipeline.finish();
+            drop(pipeline);
+            // The models were large; hand their memory back to the system
+            // instead of keeping it for later.
+            #[cfg(target_env = "gnu")]
+            // SAFETY: has no preconditions.
+            unsafe {
+                libc::malloc_trim(0);
+            }
+            if let Ok(mut slot) = slot.lock() {
+                *slot = io;
+            }
+        });
+    }
+
     /// Hands out the audio ends for the voice pipeline. There is only one
-    /// set, so this returns `None` after the first call.
+    /// set: this returns `None` until the last pipeline has stopped.
     pub fn take_pipeline_io(&self) -> Option<PipelineIo> {
         self.pipeline_io.lock().ok()?.take()
     }

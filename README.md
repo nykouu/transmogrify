@@ -52,9 +52,10 @@ lilv`); the other plugin formats need nothing extra.
 To add it to your app launcher (and register `.voicepreset` files), run
 `scripts/install-local.sh`; `--remove` undoes it.
 
-On first start the app offers to download its models (about 1.6 GB, kept in
-`~/.local/share/transmogrify/models`). `scripts/fetch-models.sh` does the
-same from a terminal.
+On first start the app offers to download the models its microphone filters
+need (about 90 MB, kept in `~/.local/share/transmogrify/models`). The speech
+and voice models (about 1.6 GB in all) are offered once you pick a voice.
+`scripts/fetch-models.sh` gets everything from a terminal.
 
 The first build also downloads the prebuilt sherpa-onnx library (about
 25 MB) that runs the models.
@@ -64,22 +65,26 @@ The first build also downloads the prebuilt sherpa-onnx library (about
 1. Start the app. The Microphone meter should move when you talk.
 2. In another app, pick **Transmogrify Mic** as the input device. The second
    meter and the ring follow what that app receives.
-3. Click the big icon (or press `Ctrl+T`) to switch between your real voice
-   (yellow ring, "Passthrough") and the transformed voice (blue ring). The
-   transcript shows what was heard, and the line under the meters shows the
-   delay from the end of your words to the start of the voice. In Passthrough
-   your speech is not recognized, so there is no transcript.
-4. Type in the box at the bottom and press Enter to speak text with the
-   active voice (it works in Passthrough too, mixed with your own voice).
-5. The **Presets** tab lists your voices. **New Voice** (`Ctrl+N`) makes one
+3. The app starts on **None**: your real voice with the Processing filters,
+   the soundboard and music. Speech recognition and the voice models are not
+   loaded, which saves over a gigabyte of memory.
+4. Pick a voice in the **Presets** tab. **New Voice** (`Ctrl+N`) makes one
    from a recording (record in the app or pick a WAV file) or from one of the
    built-in voices. Right-click a voice to change its picture, export it or
    delete it. Exported voices are single `.voicepreset` files; import one from
    the menu, by dropping it on the window, or by opening it with the app.
-6. The headphones button lets you hear what others hear: the transformed
+5. Click the big icon (or press `Ctrl+T`) to switch between your real voice
+   (yellow ring, "Passthrough") and the transformed voice (blue ring). The
+   transcript shows what was heard, and the line under the meters shows the
+   delay from the end of your words to the start of the voice. In Passthrough
+   your speech is not recognized, so there is no transcript; the voice stays
+   loaded so that switching back is instant.
+6. Type in the box at the bottom and press Enter to speak text with the
+   active voice (it works in Passthrough too, mixed with your own voice).
+7. The headphones button lets you hear what others hear: the transformed
    voice, or your real one in Passthrough. Use headphones, or the microphone
    will pick it up again.
-7. `Ctrl+M` mutes, `Ctrl+Q` quits. Closing the window keeps the virtual
+8. `Ctrl+M` mutes, `Ctrl+Q` quits. Closing the window keeps the virtual
    microphone running; launch the app again, or click the tray icon, to bring
    the window back.
 
@@ -138,7 +143,7 @@ virtual microphone, in Passthrough and with a transformed voice.
   Click a sound to play it, and again to stop it. Right-click it to rename it,
   change its volume or remove it.
 - **Background Music** plays a file under your voice, over and over if **Loop**
-  is on. Each voice has its own music and volume: while music plays, switching
+  is on. Each voice, and None, has its own music and volume: while music plays, switching
   voices switches the music too. It stays on in Passthrough until you pause it.
 - You hear the music yourself only while monitoring (the headphones button) is
   on. Sounds are heard without it too, unless **Hear Sounds Yourself** is off.
@@ -197,7 +202,7 @@ Turn it on in Preferences › OSC. By default Transmogrify listens on UDP port
 
 | Send to Transmogrify | Argument | Effect |
 | --- | --- | --- |
-| `/transmogrify/preset` | int (0 = Default Voice, 1 = first preset) or a name | Switch voice |
+| `/transmogrify/preset` | int (0 = None, 1 = Default Voice, 2 = first preset) or a name | Switch voice |
 | `/transmogrify/mute` | bool, or nothing to toggle | Mute |
 | `/transmogrify/source` | `"voice"` / `"real"`, bool, or nothing to toggle | Transformed or real voice |
 | `/transmogrify/say` | string | Speak the text |
@@ -215,7 +220,7 @@ Turn it on in Preferences › OSC. By default Transmogrify listens on UDP port
 The **VRChat** profile is optional. It switches to VRChat's ports (listen on
 9001, send to 9000), silences the microphone while you are muted in game,
 shows the transcript in the chatbox (can be turned off), and switches voices from an
-Int avatar parameter named `TransmogrifyPreset`. Only one program can listen
+Int avatar parameter named `TransmogrifyPreset` (same numbers as above). Only one program can listen
 on port 9001, so it cannot run beside another VRChat OSC tool yet.
 
 ## Measuring latency

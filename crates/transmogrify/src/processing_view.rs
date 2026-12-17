@@ -418,7 +418,7 @@ fn stage_row(state: &Rc<State>, stage: &StageConfig, first: bool, last: bool) ->
                 }
             } else {
                 let _ =
-                    WidgetExt::activate_action(&state.widgets.window, "win.download-models", None);
+                    WidgetExt::activate_action(&state.widgets.window, "win.download-filters", None);
             }
         }
     });

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
-use transmogrify_core::models::{download, missing_packages, models_dir};
+use transmogrify_core::models::{download, missing_filter_packages, missing_packages, models_dir};
 
 use crate::i18n::tr;
 use crate::window::State;
@@ -19,17 +19,23 @@ enum Update {
     Finished(Result<(), String>),
 }
 
-pub fn present(state: &Rc<State>) {
+/// Offers the missing models: all of them, or only the small ones that
+/// microphone filters need.
+pub fn present(state: &Rc<State>, filters: bool) {
     let root = models_dir();
-    let missing = missing_packages(&root);
+    let missing = if filters {
+        missing_filter_packages(&root)
+    } else {
+        missing_packages(&root)
+    };
     if missing.is_empty() {
-        state.toast(&tr("The voice models are already installed"));
+        state.toast(&tr("The models are already installed"));
         return;
     }
     let total: u64 = missing.iter().map(|package| package.bytes).sum();
 
     let dialog = adw::Dialog::builder()
-        .title(tr("Voice Models"))
+        .title(tr("Models"))
         .content_width(400)
         .build();
     let progress = gtk::ProgressBar::builder()
@@ -50,10 +56,16 @@ pub fn present(state: &Rc<State>) {
     controls.append(&start);
     let page = adw::StatusPage::builder()
         .icon_name("folder-download-symbolic")
-        .title(tr("Download Voice Models"))
-        .description(tr(
-            "Speech recognition and the voices run on this computer. Their models are downloaded once and kept in your data folder",
-        ))
+        .title(if filters {
+            tr("Download Filter Models")
+        } else {
+            tr("Download Voice Models")
+        })
+        .description(if filters {
+            tr("Noise suppression and Voice Lock run on this computer. Their models are downloaded once and kept in your data folder")
+        } else {
+            tr("Speech recognition and the voices run on this computer. Their models are downloaded once and kept in your data folder")
+        })
         .child(&controls)
         .build();
     let toolbar = adw::ToolbarView::new();
@@ -118,7 +130,7 @@ pub fn present(state: &Rc<State>) {
                             running.set(false);
                             match result {
                                 Ok(()) => {
-                                    state.toast(&tr("Voice models installed"));
+                                    state.toast(&tr("Models installed"));
                                     // Start the voice now that it can load.
                                     let _ = WidgetExt::activate_action(
                                         &state.widgets.window,

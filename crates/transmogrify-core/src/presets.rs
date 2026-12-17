@@ -86,6 +86,48 @@ impl Preset {
     }
 }
 
+/// Which voice is in use.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ActiveVoice {
+    /// The real voice with the microphone filters, and nothing else: no
+    /// speech recognition and no voice model is loaded.
+    #[default]
+    None,
+    /// The voice that comes with the app.
+    Default,
+    /// A preset, by id.
+    Preset(String),
+}
+
+impl ActiveVoice {
+    /// No folder name can contain a slash.
+    const DEFAULT_KEY: &'static str = "/default";
+
+    pub fn key(&self) -> &str {
+        match self {
+            Self::None => "",
+            Self::Default => Self::DEFAULT_KEY,
+            Self::Preset(id) => id,
+        }
+    }
+
+    pub fn parse(key: &str) -> Self {
+        match key {
+            "" => Self::None,
+            Self::DEFAULT_KEY => Self::Default,
+            id => Self::Preset(id.to_string()),
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+
+    pub fn is_preset(&self, id: &str) -> bool {
+        matches!(self, Self::Preset(active) if active == id)
+    }
+}
+
 /// What a new preset's voice is made from.
 pub enum NewVoice<'a> {
     /// A recording of the voice to imitate.
@@ -337,28 +379,22 @@ impl PresetStore {
         })
     }
 
-    /// The preset that was active last time, if it still exists.
-    pub fn active(&self) -> Option<String> {
-        let id = std::fs::read_to_string(self.dir.join(ACTIVE_FILE)).ok()?;
-        let id = id.trim();
-        self.folder(id)
-            .join(PRESET_FILE)
-            .is_file()
-            .then(|| id.to_string())
+    /// The voice that was active last time, if it still exists.
+    pub fn active(&self) -> ActiveVoice {
+        let text = std::fs::read_to_string(self.dir.join(ACTIVE_FILE)).unwrap_or_default();
+        match ActiveVoice::parse(text.trim()) {
+            ActiveVoice::Preset(id) if self.load(&id).is_err() => ActiveVoice::None,
+            voice => voice,
+        }
     }
 
-    /// Remembers the active preset (`None` for the default voice).
-    pub fn set_active(&self, id: Option<&str>) {
+    /// Remembers the active voice.
+    pub fn set_active(&self, voice: &ActiveVoice) {
         let path = self.dir.join(ACTIVE_FILE);
-        let result = match id {
-            Some(id) => std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&path, id)),
-            None => match std::fs::remove_file(&path) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
-                _ => Ok(()),
-            },
-        };
+        let result =
+            std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(&path, voice.key()));
         if let Err(err) = result {
-            log::warn!("could not remember the active preset: {err}");
+            log::warn!("could not remember the active voice: {err}");
         }
     }
 
@@ -525,10 +561,13 @@ mod tests {
         );
         assert_eq!(store.selection(&builtin).unwrap().params.speaker, 3);
 
-        store.set_active(Some(&cloned.id));
-        assert_eq!(store.active().as_deref(), Some("gremlin"));
+        assert_eq!(store.active(), ActiveVoice::None);
+        store.set_active(&ActiveVoice::Default);
+        assert_eq!(store.active(), ActiveVoice::Default);
+        store.set_active(&ActiveVoice::Preset(cloned.id.clone()));
+        assert!(store.active().is_preset("gremlin"));
         store.delete(&cloned.id).unwrap();
-        assert_eq!(store.active(), None);
+        assert_eq!(store.active(), ActiveVoice::None);
         assert_eq!(store.list().len(), 2);
 
         let _ = std::fs::remove_dir_all(&store.dir);

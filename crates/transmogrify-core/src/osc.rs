@@ -7,7 +7,7 @@
 //!
 //! | Incoming | Argument | Effect |
 //! | --- | --- | --- |
-//! | `/transmogrify/preset` | int (0 = default voice) or name | Switch voice |
+//! | `/transmogrify/preset` | int (0 = none, 1 = default voice, then the presets) or name | Switch voice |
 //! | `/transmogrify/mute` | bool, or none to toggle | Mute |
 //! | `/transmogrify/source` | `"voice"` / `"real"`, bool, or none to toggle | Voice or real voice |
 //! | `/transmogrify/say` | string | Speak the text |
@@ -91,8 +91,8 @@ impl OscSettings {
 /// Something another program asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OscCommand {
-    /// Switch to the n-th voice (0 is the default voice, 1 the first
-    /// preset in the list).
+    /// Switch to the n-th voice in the Presets tab: 0 is none, 1 the default
+    /// voice, 2 the first preset.
     PresetIndex(usize),
     PresetName(String),
     /// `None` toggles.

@@ -92,7 +92,9 @@ pub struct Pipeline {
     stop: Arc<AtomicBool>,
     speaking: Arc<AtomicBool>,
     pause_ms: Arc<AtomicU32>,
-    threads: Vec<JoinHandle<()>>,
+    /// The workers give their queue ends back when they stop.
+    listen: Option<JoinHandle<rtrb::Consumer<f32>>>,
+    speak: Option<JoinHandle<rtrb::Producer<f32>>>,
     events: mpsc::Receiver<PipelineEvent>,
     jobs: mpsc::Sender<Job>,
 }
@@ -118,7 +120,7 @@ impl Pipeline {
         let (events_tx, events) = mpsc::channel();
         let (jobs, jobs_rx) = mpsc::channel::<Job>();
         let PipelineIo {
-            mic,
+            mut mic,
             voice: voice_out,
         } = io;
 
@@ -137,11 +139,12 @@ impl Pipeline {
                         .get()
                         .and_then(|transcriber| PhraseListener::load(&root, transcriber))
                         .and_then(|stt| {
-                            listen_loop(stt, mic, &stop, &speaking, &pause_ms, &events, &jobs)
+                            listen_loop(stt, &mut mic, &stop, &speaking, &pause_ms, &events, &jobs)
                         });
                     if let Err(err) = result {
                         let _ = events.send(PipelineEvent::Failed(format!("{err:#}")));
                     }
+                    mic
                 })
                 .context("could not start the listening thread")?
         };
@@ -161,7 +164,10 @@ impl Pipeline {
             };
             std::thread::Builder::new()
                 .name("transmogrify-speak".into())
-                .spawn(move || speaker.run(jobs_rx))
+                .spawn(move || {
+                    speaker.run(jobs_rx);
+                    speaker.out
+                })
                 .context("could not start the speaking thread")?
         };
 
@@ -169,7 +175,8 @@ impl Pipeline {
             stop,
             speaking,
             pause_ms,
-            threads: vec![listen, speak],
+            listen: Some(listen),
+            speak: Some(speak),
             events,
             jobs,
         })
@@ -220,12 +227,23 @@ impl Pipeline {
     }
 }
 
+impl Pipeline {
+    /// Stops the workers, frees their models and returns the queue ends for
+    /// another pipeline. Waits for a model that is being loaded.
+    pub fn finish(&mut self) -> Option<PipelineIo> {
+        self.stop.store(true, Ordering::Relaxed);
+        let mic = self.listen.take().and_then(|thread| thread.join().ok());
+        let voice = self.speak.take().and_then(|thread| thread.join().ok());
+        Some(PipelineIo {
+            mic: mic?,
+            voice: voice?,
+        })
+    }
+}
+
 impl Drop for Pipeline {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+        self.finish();
     }
 }
 
@@ -267,7 +285,7 @@ impl SharedTranscriber {
 
 fn listen_loop(
     mut stt: impl SpeechToText,
-    mut mic: rtrb::Consumer<f32>,
+    mic: &mut rtrb::Consumer<f32>,
     stop: &AtomicBool,
     speaking: &AtomicBool,
     pause_ms: &AtomicU32,
@@ -279,6 +297,11 @@ fn listen_loop(
     let mut buffer = Vec::with_capacity(CHUNK * 8);
     let mut hearing = false;
     let mut listening = false;
+    // What was said while nobody listened is old by now.
+    let stale = mic.slots();
+    if let Ok(chunk) = mic.read_chunk(stale) {
+        chunk.commit_all();
+    }
     let _ = events.send(PipelineEvent::Ready);
 
     while !stop.load(Ordering::Relaxed) {
