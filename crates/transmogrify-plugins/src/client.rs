@@ -62,7 +62,7 @@ impl Control {
 
 /// The program to start as a host. `/proc/self/exe` keeps working when the
 /// file was replaced by an update in the meantime.
-pub(crate) fn host_program() -> PathBuf {
+pub fn host_program() -> PathBuf {
     std::env::var_os("TRANSMOGRIFY_PLUGIN_HOST")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/proc/self/exe"))

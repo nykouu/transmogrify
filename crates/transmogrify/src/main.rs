@@ -40,6 +40,8 @@ fn main() -> glib::ExitCode {
     }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // So does the voice on the graphics card.
+    transmogrify_core::qwen_host::run_if_requested();
     i18n::init();
     glib::set_application_name(&tr("Transmogrify"));
 

@@ -11,6 +11,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use transmogrify_core::audio::{AudioConfig, AudioEngine, LinkState, OutputSource};
 use transmogrify_core::chain::ChainConfig;
+use transmogrify_core::microphone;
 use transmogrify_core::models::{
     missing_filter_packages, missing_packages, models_dir, stt_installed,
 };
@@ -121,6 +122,8 @@ pub struct Widgets {
     footer: gtk::Label,
     banner: adw::Banner,
     say_box: gtk::Box,
+    /// Shows which microphone is in use.
+    input_row: adw::ActionRow,
 }
 
 impl State {
@@ -239,7 +242,11 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
 
     let input_level = level_bar();
     let output_level = level_bar();
-    let input_row = adw::ActionRow::builder().title(tr("Microphone")).build();
+    let input_row = adw::ActionRow::builder()
+        .title(tr("Microphone"))
+        .use_markup(false)
+        .subtitle_lines(1)
+        .build();
     input_row.add_suffix(&input_level);
     let output_row = adw::ActionRow::builder()
         .title(tr("Transmogrify Mic"))
@@ -508,6 +515,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
             footer,
             banner,
             say_box,
+            input_row,
         },
     });
 
@@ -763,6 +771,10 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
                 return glib::ControlFlow::Continue;
             };
             let input = meter_value(engine.take_input_peak());
+            let microphone = engine.input_name().unwrap_or_default();
+            if state.widgets.input_row.subtitle().unwrap_or_default() != microphone {
+                state.widgets.input_row.set_subtitle(&microphone);
+            }
             let output = meter_value(engine.take_output_peak());
             // The ring and OSC follow the voice, not the soundboard.
             let voice = meter_value(engine.take_voice_peak());
@@ -1394,8 +1406,11 @@ fn audio_config(state: &State) -> AudioConfig {
     AudioConfig {
         input_target: std::env::var("TRANSMOGRIFY_INPUT")
             .ok()
-            .filter(|v| !v.is_empty())
-            .or_else(|| state.settings.borrow().input_device.clone()),
+            .filter(|v| !v.is_empty()),
+        input: microphone::Wanted {
+            name: state.settings.borrow().input_device.clone(),
+            description: state.settings.borrow().input_device_name.clone(),
+        },
         processing: state.processing.borrow().clone(),
         ..AudioConfig::default()
     }

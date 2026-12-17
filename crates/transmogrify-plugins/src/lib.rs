@@ -17,7 +17,7 @@ mod scan;
 
 use serde::{Deserialize, Serialize};
 
-pub use client::{Control, Event, RemotePlugin};
+pub use client::{host_program, Control, Event, RemotePlugin};
 pub use scan::{cached, scan, ScanProgress};
 
 /// First argument that turns the program into a plugin host.

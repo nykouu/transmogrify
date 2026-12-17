@@ -26,7 +26,7 @@ pub const TALKER: &str = "qwen-talker-1.7b-base-Q8_0.gguf";
 pub const CODEC: &str = "qwen-tokenizer-12hz-Q8_0.gguf";
 const LIBRARY: &str = "libqwen.so";
 
-const RATE: u32 = 24_000;
+pub(crate) const RATE: u32 = 24_000;
 /// The layout of the structures below, as the library numbers it.
 const ABI_VERSION: c_int = 6;
 /// Sound held back before a sentence starts, so that a busy graphics card

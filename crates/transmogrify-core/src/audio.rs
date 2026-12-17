@@ -17,18 +17,24 @@
 //! allocate, lock or block: samples cross through a lock-free ring buffer and
 //! state is shared with the UI through atomics.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 
 use anyhow::{anyhow, Context as _, Result};
 use pipewire as pw;
+use pw::metadata::{Metadata, MetadataListener};
 use pw::properties::properties;
+use pw::registry::GlobalObject;
 use pw::spa;
 use pw::spa::pod::Pod;
-use pw::stream::{StreamBox, StreamFlags, StreamState};
+use pw::stream::{StreamBox, StreamFlags, StreamRc, StreamState};
+use pw::types::ObjectType;
 
 use crate::chain::{Chain, ChainCommand, ChainConfig, ChainEvent, Levels, StageLevels};
+use crate::microphone::{Devices, Source, Wake, Wanted, Watch};
 use crate::pipeline::Pipeline;
 use crate::sounds::{self, Player, SoundCommand, SoundEvent};
 use crate::SAMPLE_RATE;
@@ -77,8 +83,10 @@ pub struct AudioConfig {
     pub mic_node_name: String,
     /// Name other applications show for the virtual microphone.
     pub mic_description: String,
-    /// Capture from this PipeWire node (name or serial) instead of the
-    /// system default input.
+    /// The microphone to use instead of the system default.
+    pub input: Wanted,
+    /// Capture from this PipeWire node (name or serial) no matter what, for
+    /// testing.
     pub input_target: Option<String>,
     /// The filters and plugins to start with; see
     /// [`AudioEngine::chain_command`].
@@ -92,6 +100,7 @@ impl Default for AudioConfig {
         Self {
             mic_node_name: "transmogrify_mic".into(),
             mic_description: "Transmogrify Mic".into(),
+            input: Wanted::default(),
             input_target: None,
             processing: ChainConfig::default(),
             models_root: crate::models::models_dir(),
@@ -182,6 +191,12 @@ struct Shared {
     /// Like `output_peak`, without the soundboard.
     voice_peak: AtomicU32,
     input_state: AtomicU8,
+    /// Samples the microphone has sent; wraps around.
+    captured: AtomicU32,
+    /// The microphone in use has sent something else than zeros.
+    heard: AtomicBool,
+    /// Description of the microphone in use.
+    input_name: Mutex<Option<String>>,
     output_state: AtomicU8,
     dropped_samples: AtomicU64,
 }
@@ -485,6 +500,12 @@ impl AudioEngine {
     }
 
     /// State of the microphone capture.
+    /// The microphone in use, as other apps call it.
+    pub fn input_name(&self) -> Option<String> {
+        let name = self.shared.input_name.lock().ok()?;
+        name.clone()
+    }
+
     pub fn input_state(&self) -> LinkState {
         LinkState::from_u8(self.shared.input_state.load(Ordering::Relaxed))
     }
@@ -616,22 +637,23 @@ fn run_loop_inner(
         .context("could not connect to PipeWire (is it running?)")?;
 
     // ── Microphone capture ────────────────────────────────────────────────
-    let mut capture_props = properties! {
+    let capture_props = properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
         *pw::keys::MEDIA_CATEGORY => "Capture",
         *pw::keys::MEDIA_ROLE => "Communication",
         *pw::keys::NODE_NAME => "transmogrify_capture",
         *pw::keys::NODE_DESCRIPTION => "Transmogrify (microphone input)",
+        // Which device this listens to, and how loudly, is for this app to
+        // say. Session managers remember both, for all apps of one role.
+        "state.restore-target" => "false",
+        "state.restore-props" => "false",
         // Same link group as the virtual microphone: the session manager
         // never links two nodes of one group, so we cannot end up recording
         // our own output if it becomes the default input device.
         *pw::keys::NODE_LINK_GROUP => LINK_GROUP,
     };
-    if let Some(target) = &config.input_target {
-        capture_props.insert(*pw::keys::TARGET_OBJECT, target.as_str());
-    }
 
-    let capture = StreamBox::new(&core, "transmogrify-capture", capture_props)
+    let capture = StreamRc::new(core.clone(), "transmogrify-capture", capture_props)
         .context("could not create the capture stream")?;
 
     let _capture_listener = capture
@@ -662,6 +684,8 @@ fn run_loop_inner(
                 return;
             };
 
+            let count = (bytes.len() / F32_SIZE) as u32;
+            shared.captured.fetch_add(count, Ordering::Relaxed);
             let mut peak = 0f32;
             let mut dropped = 0u64;
             for sample in bytes.as_chunks::<F32_SIZE>().0 {
@@ -670,6 +694,9 @@ fn run_loop_inner(
                 if raw.push(value).is_err() {
                     dropped += 1;
                 }
+            }
+            if peak > 0.0 {
+                shared.heard.store(true, Ordering::Relaxed);
             }
             raise_peak(&shared.input_peak, peak);
             if dropped > 0 {
@@ -857,17 +884,6 @@ fn run_loop_inner(
 
     // All streams use mono 32-bit float at our pipeline rate.
     let format = mono_f32_format()?;
-    let mut capture_params =
-        [Pod::from_bytes(&format).ok_or_else(|| anyhow!("invalid audio format"))?];
-    capture
-        .connect(
-            spa::utils::Direction::Input,
-            None,
-            StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS,
-            &mut capture_params,
-        )
-        .context("could not connect the capture stream")?;
-
     let mut source_params =
         [Pod::from_bytes(&format).ok_or_else(|| anyhow!("invalid audio format"))?];
     source
@@ -890,6 +906,141 @@ fn run_loop_inner(
         )
         .context("could not connect the monitor stream")?;
 
+    // ── Choosing the microphone ───────────────────────────────────────────
+    let devices = Rc::new(RefCell::new(Devices::default()));
+    let registry = core.get_registry_rc().context("no PipeWire registry")?;
+    // The system's defaults, and what listens to them.
+    let defaults: Rc<RefCell<Option<(Metadata, MetadataListener)>>> = Rc::default();
+    let _registry_listener = registry
+        .add_listener_local()
+        .global({
+            let (devices, defaults) = (devices.clone(), defaults.clone());
+            let registry = registry.downgrade();
+            move |global| {
+                if let Some(source) = input_source(global) {
+                    devices.borrow_mut().sources.push(source);
+                }
+                let name = global.props.and_then(|props| props.get("metadata.name"));
+                if global.type_ == ObjectType::Metadata && name == Some("default") {
+                    let Some(registry) = registry.upgrade() else {
+                        return;
+                    };
+                    let Ok(metadata) = registry.bind::<Metadata, _>(global) else {
+                        return;
+                    };
+                    let devices = devices.clone();
+                    let listener = metadata
+                        .add_listener_local()
+                        .property(move |_, key, _, value| {
+                            // (no key: everything was cleared)
+                            if key.is_none() || key == Some("default.audio.source") {
+                                devices.borrow_mut().set_default(value);
+                            }
+                            0
+                        })
+                        .register();
+                    defaults.replace(Some((metadata, listener)));
+                }
+            }
+        })
+        .global_remove({
+            let devices = devices.clone();
+            move |id| {
+                devices
+                    .borrow_mut()
+                    .sources
+                    .retain(|source| source.id != id)
+            }
+        })
+        .register();
+
+    let supervise = {
+        let (capture, shared) = (capture.clone(), shared.clone());
+        let mut watch = Watch::default();
+        let mut wake = Wake::default();
+        // Seconds to stay disconnected.
+        let mut pause = 0.0;
+        let mut connected: Option<Option<String>> = None;
+        let mut last: Option<String> = None;
+        let mut captured = 0;
+        let mut ticks = 0;
+        move || {
+            ticks += 1;
+            let (target, name) = match &config.input_target {
+                Some(target) => (Some(target.clone()), None),
+                None => {
+                    let devices = devices.borrow();
+                    let source = devices.choose(&config.input);
+                    (
+                        source.map(|source| source.name.clone()),
+                        source.map(|source| source.description.clone()),
+                    )
+                }
+            };
+            let now = shared.captured.load(Ordering::Relaxed);
+            let flowing = now != std::mem::replace(&mut captured, now);
+            if pause > 0.0 {
+                pause -= SUPERVISE_SECS;
+            }
+            let reconnect = match &connected {
+                // At first the list of devices is still arriving.
+                None => pause <= 0.0 && ticks >= 2 && (target.is_some() || ticks > 8),
+                Some(current) => {
+                    let failed = matches!(
+                        capture.state(),
+                        StreamState::Error(_) | StreamState::Unconnected
+                    );
+                    let dead = watch.dead(SUPERVISE_SECS, flowing, failed);
+                    if dead {
+                        log::warn!("the microphone stopped, connecting it again");
+                    }
+                    let heard = shared.heard.load(Ordering::Relaxed);
+                    if let Some(seconds) = wake.nudge(SUPERVISE_SECS, heard || !flowing) {
+                        log::warn!("the microphone sends only silence, opening it again");
+                        let _ = capture.disconnect();
+                        pause = seconds;
+                        connected = None;
+                        return;
+                    }
+                    // If it is gone, the next one is better than nothing.
+                    dead || (target.is_some() && *current != target)
+                }
+            };
+            if !reconnect {
+                return;
+            }
+            if connected.is_some() {
+                let _ = capture.disconnect();
+            }
+            log::info!(
+                "microphone: {}",
+                name.as_deref().unwrap_or("system default")
+            );
+            if let Err(err) = connect_capture(&capture, target.as_deref()) {
+                log::error!("could not connect the microphone: {err:#}");
+            }
+            if let Ok(mut shown) = shared.input_name.lock() {
+                *shown = name;
+            }
+            if target != last {
+                // Another device gets its own chances.
+                wake = Wake::default();
+                last.clone_from(&target);
+            }
+            shared.heard.store(false, Ordering::Relaxed);
+            connected = Some(target);
+        }
+    };
+    let supervise = RefCell::new(supervise);
+    let timer = mainloop
+        .loop_()
+        .add_timer(move |_| (supervise.borrow_mut())());
+    let interval = std::time::Duration::from_secs_f32(SUPERVISE_SECS);
+    timer
+        .update_timer(Some(interval), Some(interval))
+        .into_result()
+        .context("could not watch the microphone")?;
+
     // Commands from the app arrive on the loop thread.
     let _commands = command_rx.attach(mainloop.loop_(), {
         let mainloop = mainloop.clone();
@@ -901,6 +1052,65 @@ fn run_loop_inner(
     let _ = ready_tx.send(Ok(()));
     mainloop.run();
     Ok(())
+}
+
+/// Seconds between two looks at the microphone.
+const SUPERVISE_SECS: f32 = 0.25;
+
+/// Connects the capture stream to the device called `target`.
+fn connect_capture(capture: &pw::stream::Stream, target: Option<&str>) -> Result<()> {
+    let key = c"target.object";
+    let value = target.map(std::ffi::CString::new).transpose()?;
+    let item = spa::sys::spa_dict_item {
+        key: key.as_ptr(),
+        // (null removes it)
+        value: value
+            .as_ref()
+            .map_or(std::ptr::null(), |value| value.as_ptr()),
+    };
+    let dict = spa::sys::spa_dict {
+        flags: 0,
+        n_items: 1,
+        items: &item,
+    };
+    // SAFETY: the stream is valid, and copies what the dictionary refers to.
+    unsafe { pw::sys::pw_stream_update_properties(capture.as_raw_ptr(), &dict) };
+    let format = mono_f32_format()?;
+    let mut params = [Pod::from_bytes(&format).ok_or_else(|| anyhow!("invalid audio format"))?];
+    capture
+        .connect(
+            spa::utils::Direction::Input,
+            None,
+            StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS,
+            &mut params,
+        )
+        .context("could not connect the capture stream")
+}
+
+/// The device `global` stands for, if it is a microphone and not our own.
+fn input_source(global: &GlobalObject<&spa::utils::dict::DictRef>) -> Option<Source> {
+    let props = global.props?;
+    let class = props.get("media.class")?;
+    if class != "Audio/Source" && class != "Audio/Source/Virtual" {
+        return None;
+    }
+    let name = props.get("node.name")?;
+    if props.get("node.link-group") == Some(LINK_GROUP) || name == "transmogrify_mic" {
+        return None;
+    }
+    let description = props
+        .get("node.description")
+        .or_else(|| props.get("node.nick"))
+        .unwrap_or(name);
+    Some(Source {
+        id: global.id,
+        name: name.to_string(),
+        description: description.to_string(),
+        priority: props
+            .get("priority.session")
+            .and_then(|priority| priority.parse().ok())
+            .unwrap_or(0),
+    })
 }
 
 /// Serialized format parameter: raw audio, F32LE, mono, `SAMPLE_RATE`.
@@ -965,27 +1175,12 @@ fn list_inputs_inner() -> Result<Vec<InputDevice>> {
         .global({
             let devices = devices.clone();
             move |global| {
-                let Some(props) = global.props else {
-                    return;
-                };
-                let class = props.get("media.class").unwrap_or_default();
-                if class != "Audio/Source" && class != "Audio/Source/Virtual" {
-                    return;
+                if let Some(source) = input_source(global) {
+                    devices.borrow_mut().push(InputDevice {
+                        name: source.name,
+                        description: source.description,
+                    });
                 }
-                let Some(name) = props.get("node.name") else {
-                    return;
-                };
-                if props.get("node.link-group") == Some(LINK_GROUP) || name == "transmogrify_mic" {
-                    return;
-                }
-                let description = props
-                    .get("node.description")
-                    .or_else(|| props.get("node.nick"))
-                    .unwrap_or(name);
-                devices.borrow_mut().push(InputDevice {
-                    name: name.to_string(),
-                    description: description.to_string(),
-                });
             }
         })
         .register();

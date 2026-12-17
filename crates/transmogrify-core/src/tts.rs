@@ -179,7 +179,7 @@ impl VoiceModel {
             VoiceModel::Zip => Box::new(SherpaVoice::zipvoice(dir, models_root, threads, light)?),
             VoiceModel::Pocket => Box::new(SherpaVoice::pocket(dir, threads)?),
             VoiceModel::Supertonic => Box::new(SherpaVoice::supertonic(dir, threads)?),
-            VoiceModel::Qwen => Box::new(crate::qwen::Qwen::load(models_root)?),
+            VoiceModel::Qwen => Box::new(crate::qwen_host::RemoteQwen::load(models_root)?),
         })
     }
 }

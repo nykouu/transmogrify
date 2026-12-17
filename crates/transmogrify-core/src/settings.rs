@@ -10,6 +10,8 @@ pub struct Settings {
     /// PipeWire node name of the microphone to use; `None` follows the
     /// system default.
     pub input_device: Option<String>,
+    /// What it is called, to find it again when its node name changes.
+    pub input_device_name: Option<String>,
     /// From before the processing chain existed; only read, see
     /// [`crate::chain::ChainConfig::load`].
     #[serde(skip_serializing)]
@@ -47,6 +49,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             input_device: None,
+            input_device_name: None,
             noise_suppression: None,
             pause: crate::stt::DEFAULT_PAUSE_SECS,
             fall_back_to_microphone: false,

@@ -209,10 +209,25 @@ pub fn microphone_row(state: &Rc<State>) -> adw::ComboRow {
     for device in &devices {
         labels.append(&device.description);
     }
-    let current = state.settings.borrow().input_device.clone();
+    let (current, called) = {
+        let settings = state.settings.borrow();
+        (
+            settings.input_device.clone(),
+            settings.input_device_name.clone(),
+        )
+    };
     let selected = current
         .as_ref()
-        .and_then(|name| devices.iter().position(|device| &device.name == name))
+        .and_then(|name| {
+            devices
+                .iter()
+                .position(|device| &device.name == name)
+                .or_else(|| {
+                    devices
+                        .iter()
+                        .position(|device| Some(&device.description) == called.as_ref())
+                })
+        })
         .map_or(0, |index| index as u32 + 1);
     let microphone = adw::ComboRow::builder()
         .title(tr("Microphone"))
@@ -222,16 +237,19 @@ pub fn microphone_row(state: &Rc<State>) -> adw::ComboRow {
     microphone.connect_selected_notify({
         let state = state.clone();
         move |row| {
-            let choice = match row.selected() {
+            let device = match row.selected() {
                 0 => None,
-                index => devices
-                    .get(index as usize - 1)
-                    .map(|device| device.name.clone()),
+                index => devices.get(index as usize - 1),
             };
+            let choice = device.map(|device| device.name.clone());
             if state.settings.borrow().input_device == choice {
                 return;
             }
-            state.settings.borrow_mut().input_device = choice;
+            {
+                let mut settings = state.settings.borrow_mut();
+                settings.input_device = choice;
+                settings.input_device_name = device.map(|device| device.description.clone());
+            }
             state.settings.borrow().save();
             // Reconnect to the newly chosen microphone.
             let _ = WidgetExt::activate_action(&state.widgets.window, "win.restart-audio", None);
