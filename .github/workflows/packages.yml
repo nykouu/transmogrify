@@ -250,6 +250,7 @@ jobs:
           chmod +x dist/*.AppImage
           export APPIMAGE_EXTRACT_AND_RUN=1
           dist/*.AppImage --version
+          dist/*.AppImage --check-qwen
           dist/*.AppImage --list-plugins > plugins
           wc -l plugins
           grep '^LV2.*Zam' plugins | head -n 3
