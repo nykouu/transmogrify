@@ -46,7 +46,7 @@ pub const DEFAULT_PAUSE_SECS: f32 = 0.6;
 /// What was heard.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hypothesis {
-    /// The phrase so far; empty while nothing was recognized yet.
+    /// The phrase so far, during a pause; empty while someone is talking.
     pub text: String,
     /// True when the phrase is complete.
     pub is_final: bool,
@@ -338,10 +338,11 @@ impl SpeechToText for PhraseListener {
                 }
                 Step::Started => (String::new(), false),
                 Step::Speaking => {
-                    if voice {
-                        self.eager = None;
+                    if !voice || self.eager.take().is_none() {
+                        continue;
                     }
-                    continue;
+                    // The speaker went on after a short pause.
+                    (String::new(), false)
                 }
                 Step::Pausing => {
                     let text = self.transcriber.transcribe(&self.phrase);

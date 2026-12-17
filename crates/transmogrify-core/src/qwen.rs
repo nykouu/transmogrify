@@ -454,7 +454,9 @@ impl VoiceBackend for Qwen {
             // The sender lives on, so the end of the thread is the end.
             let gain = voice.gain;
             let mut pass_on = |samples: &[f32]| {
-                if wanted && !samples.is_empty() {
+                if wanted && samples.is_empty() {
+                    wanted = sink(samples);
+                } else if wanted {
                     spoken.extend_from_slice(samples);
                     let mut samples = samples.to_vec();
                     amplify(&mut samples, gain);
@@ -465,7 +467,7 @@ impl VoiceBackend for Qwen {
             let chunks = chunks;
             let mut stopped = false;
             loop {
-                match chunks.recv_timeout(std::time::Duration::from_millis(20)) {
+                match chunks.recv_timeout(std::time::Duration::from_millis(5)) {
                     Ok(chunk) => {
                         let ready = start.push(chunk);
                         if !pass_on(&ready) {
@@ -474,7 +476,12 @@ impl VoiceBackend for Qwen {
                         }
                     }
                     Err(_) if worker.is_finished() => break,
-                    Err(_) => {}
+                    Err(_) => {
+                        if !pass_on(&[]) {
+                            stopped = true;
+                            break;
+                        }
+                    }
                 }
             }
             if !stopped {

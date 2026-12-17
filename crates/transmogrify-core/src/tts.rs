@@ -94,7 +94,8 @@ pub trait VoiceBackend: Send {
         Ok(())
     }
     /// Speaks `text` and hands the sound to `sink` as soon as there is some.
-    /// Stops early once `sink` returns false.
+    /// Now and then it gets nothing, as a chance to say stop: that ends this
+    /// early once `sink` returns false.
     fn stream(
         &mut self,
         text: &str,

@@ -81,10 +81,43 @@ enum Job {
         /// Typed text is spoken even while the real voice is selected.
         typed: bool,
     },
+    /// Words that will be spoken if the pause after them lasts.
+    Guess { text: String, fate: Arc<Fate> },
     /// Switch to another voice.
     SetVoice(VoiceSelection),
     /// Synthesize a sample with some voice, for the user only.
     Preview { text: String, voice: VoiceSelection },
+}
+
+/// Whether a guess turned out right. The pause that ends a phrase is long
+/// enough to make the beginning of the answer meanwhile, so it can be heard
+/// the moment the pause is over.
+#[derive(Default)]
+struct Fate {
+    /// Set once the phrase is complete: when its last word was said.
+    heard_at: OnceLock<Instant>,
+    /// The speaker went on talking.
+    wrong: AtomicBool,
+}
+
+/// The listening side of a guess; without a word from it, the guess is wrong.
+struct Guess {
+    text: String,
+    fate: Arc<Fate>,
+}
+
+impl Guess {
+    fn right(self, heard_at: Instant) {
+        let _ = self.fate.heard_at.set(heard_at);
+    }
+}
+
+impl Drop for Guess {
+    fn drop(&mut self) {
+        if self.fate.heard_at.get().is_none() {
+            self.fate.wrong.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Handle to the running pipeline. Dropping it stops the workers.
@@ -298,6 +331,7 @@ fn listen_loop(
     let mut buffer = Vec::with_capacity(CHUNK * 8);
     let mut hearing = false;
     let mut listening = false;
+    let mut guess: Option<Guess> = None;
     // What was said while nobody listened is old by now.
     let stale = mic.slots();
     if let Ok(chunk) = mic.read_chunk(stale) {
@@ -318,6 +352,7 @@ fn listen_loop(
 
         if !speaking.load(Ordering::Relaxed) {
             // The real voice is in use: what was said is nobody's business.
+            guess = None;
             if std::mem::take(&mut listening) {
                 stt.reset();
                 let _ = events.send(PipelineEvent::Partial(String::new()));
@@ -331,14 +366,31 @@ fn listen_loop(
 
         stt.set_pause(pause_ms.load(Ordering::Relaxed) as f32 / 1000.0);
         for hypothesis in stt.accept(SAMPLE_RATE, &buffer) {
+            let started = !hearing;
             if hearing == hypothesis.is_final {
                 hearing = !hypothesis.is_final;
                 let _ = events.send(PipelineEvent::Hearing(hearing));
             }
             if !hypothesis.is_final {
-                let _ = events.send(PipelineEvent::Partial(hypothesis.text));
+                guess = None;
+                if !hypothesis.text.is_empty() {
+                    let fate = Arc::new(Fate::default());
+                    guess = Some(Guess {
+                        text: hypothesis.text.clone(),
+                        fate: fate.clone(),
+                    });
+                    let text = hypothesis.text.clone();
+                    if jobs.send(Job::Guess { text, fate }).is_err() {
+                        return Ok(());
+                    }
+                }
+                // Words stay visible when the speaker goes on.
+                if started || !hypothesis.text.is_empty() {
+                    let _ = events.send(PipelineEvent::Partial(hypothesis.text));
+                }
                 continue;
             }
+            let guess = guess.take().filter(|guess| guess.text == hypothesis.text);
             let _ = events.send(PipelineEvent::Partial(String::new()));
             // Recognizing takes a moment; the source may have changed.
             if hypothesis.text.is_empty() || !speaking.load(Ordering::Relaxed) {
@@ -351,6 +403,10 @@ fn listen_loop(
                 .checked_sub(Duration::from_secs_f32(behind))
                 .unwrap_or_else(Instant::now);
             let _ = events.send(PipelineEvent::Committed(hypothesis.text.clone()));
+            if let Some(guess) = guess {
+                guess.right(heard_at);
+                continue;
+            }
             let job = Job::Speak {
                 text: hypothesis.text,
                 heard_at,
@@ -441,28 +497,24 @@ impl Speaker {
                     heard_at,
                     typed,
                 } => {
-                    if !typed && !self.speaking.load(Ordering::Relaxed) {
-                        continue;
+                    if typed || self.speaking.load(Ordering::Relaxed) {
+                        let fate = Fate::default();
+                        let _ = fate.heard_at.set(heard_at);
+                        self.answer(&text, typed, &fate);
                     }
-                    let selection = self.selection.clone();
-                    let mut first = true;
-                    for sentence in sentences(&punctuate(&text)) {
-                        let started = Instant::now();
-                        let result = self.speak(&sentence, &selection, &mut |speaker, samples| {
-                            if std::mem::take(&mut first) {
-                                let _ = speaker.events.send(PipelineEvent::Spoke {
-                                    text: text.clone(),
-                                    latency: heard_at.elapsed(),
-                                    synthesis: started.elapsed(),
-                                });
+                }
+                Job::Guess { text, fate } => {
+                    if self.possible(self.selection.clone()).model != VoiceModel::Qwen {
+                        // The others cannot be interrupted, so wait first.
+                        while fate.heard_at.get().is_none() {
+                            if self.gone(&fate) {
+                                break;
                             }
-                            speaker.play(samples, typed)
-                        });
-                        match result {
-                            Ok(true) => {}
-                            Ok(false) => break,
-                            Err(err) => log::warn!("could not speak “{sentence}”: {err:#}"),
+                            std::thread::sleep(Duration::from_millis(2));
                         }
+                    }
+                    if !self.gone(&fate) {
+                        self.answer(&text, false, &fate);
                     }
                 }
                 Job::Preview { text, voice } => {
@@ -479,6 +531,62 @@ impl Speaker {
                 }
             }
         }
+    }
+
+    /// Whether a guess will never be spoken.
+    fn gone(&self, fate: &Fate) -> bool {
+        self.stop.load(Ordering::Relaxed) || fate.wrong.load(Ordering::Relaxed)
+    }
+
+    /// Speaks a phrase, sentence by sentence. The sound is held back until
+    /// `fate` says that the phrase is over, and dropped if it was not.
+    fn answer(&mut self, text: &str, typed: bool, fate: &Fate) {
+        let selection = self.selection.clone();
+        let started = Instant::now();
+        let mut held: Vec<f32> = Vec::new();
+        let mut first_sound: Option<Duration> = None;
+        let mut first = true;
+        // Plays what was held back as soon as that is allowed. Returns false
+        // if there is no point in making more.
+        let mut release = |speaker: &mut Self, held: &mut Vec<f32>| -> bool {
+            if held.is_empty() {
+                return !speaker.gone(fate);
+            }
+            let synthesis = *first_sound.get_or_insert_with(|| started.elapsed());
+            let Some(heard_at) = fate.heard_at.get() else {
+                return !speaker.gone(fate);
+            };
+            if std::mem::take(&mut first) {
+                let latency = heard_at.elapsed();
+                log::info!(
+                    "answered after {} ms; the voice took {} ms to start",
+                    latency.as_millis(),
+                    synthesis.as_millis()
+                );
+                let _ = speaker.events.send(PipelineEvent::Spoke {
+                    text: text.to_string(),
+                    latency,
+                    synthesis,
+                });
+            }
+            speaker.play(&std::mem::take(held), typed)
+        };
+        for line in sentences(&punctuate(text)) {
+            let result = self.speak(&line, &selection, &mut |speaker, samples| {
+                held.extend_from_slice(samples);
+                release(speaker, &mut held)
+            });
+            match result {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(err) => log::warn!("could not speak “{line}”: {err:#}"),
+            }
+        }
+        // All of it may have been made before the pause was over.
+        while fate.heard_at.get().is_none() && !self.gone(fate) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        release(self, &mut held);
     }
 
     /// Loads the selected voice and reports whether it is usable.
@@ -618,12 +726,18 @@ impl Speaker {
         let mut backend = self.backends.remove(&key).context("no voice model")?;
         let mut wanted = true;
         let result = backend.stream(text, &params, &mut |samples| {
-            wanted = sink(self, &resampler.resample(samples, false));
+            wanted = if samples.is_empty() {
+                // Nothing new, but the sink may want to play or stop.
+                sink(self, &[])
+            } else {
+                sink(self, &resampler.resample(samples, false))
+            };
             wanted
         });
         self.backends.insert(key, backend);
         result?;
-        Ok(wanted && sink(self, &resampler.resample(&[], true)))
+        // A little silence pushes the last samples out.
+        Ok(wanted && sink(self, &resampler.resample(&[0.0; 64], true)))
     }
 
     /// Queues audio for the virtual microphone, waiting whenever the queue
