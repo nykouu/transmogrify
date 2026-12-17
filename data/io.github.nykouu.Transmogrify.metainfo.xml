@@ -54,6 +54,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-17">
+      <description>
+        <p>New: a soundboard, background music for each voice, and None, which uses only the filters and far less memory. Passthrough no longer recognizes speech. OSC preset numbers moved up by one: 0 is None, 1 is Default Voice, 2 is the first preset</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-16">
       <description>
         <p>First release: voices made from a recording, a Processing tab with filters and plugins, a tray icon, and OSC control</p>

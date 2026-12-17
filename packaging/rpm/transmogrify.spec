@@ -10,7 +10,7 @@
 %endif
 
 Name:           transmogrify
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Speak in another voice
 # Transmogrify is GPL-3.0-or-later; the vendored Rust crates and the speech
@@ -75,5 +75,8 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.nykouu.Tran
 %{_datadir}/icons/hicolor/*/apps/io.github.nykouu.Transmogrify.*
 
 %changelog
+* Thu Dec 17 2026 nykouu <nykouu@users.noreply.github.com> - 0.2.0-1
+- New: a soundboard, background music for each voice, and None, which uses only the filters and far less memory. Passthrough no longer recognizes speech. OSC preset numbers moved up by one: 0 is None, 1 is Default Voice, 2 is the first preset
+
 * Wed Dec 16 2026 nykouu <nykouu@users.noreply.github.com> - 0.1.0-1
 - First release

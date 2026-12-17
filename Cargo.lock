@@ -2712,7 +2712,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "transmogrify"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "transmogrify-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "sherpa-onnx",
@@ -2736,7 +2736,7 @@ dependencies = [
 
 [[package]]
 name = "transmogrify-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bzip2 0.4.4",
@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "transmogrify-plugins"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
