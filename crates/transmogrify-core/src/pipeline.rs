@@ -128,6 +128,7 @@ impl Pipeline {
             let jobs = jobs.clone();
             let recognizer = recognizer.clone();
             let pause_ms = pause_ms.clone();
+            let speaking = speaking.clone();
             let root = models_root.to_path_buf();
             std::thread::Builder::new()
                 .name("transmogrify-listen".into())
@@ -135,7 +136,9 @@ impl Pipeline {
                     let result = recognizer
                         .get()
                         .and_then(|transcriber| PhraseListener::load(&root, transcriber))
-                        .and_then(|stt| listen_loop(stt, mic, &stop, &pause_ms, &events, &jobs));
+                        .and_then(|stt| {
+                            listen_loop(stt, mic, &stop, &speaking, &pause_ms, &events, &jobs)
+                        });
                     if let Err(err) = result {
                         let _ = events.send(PipelineEvent::Failed(format!("{err:#}")));
                     }
@@ -172,8 +175,8 @@ impl Pipeline {
         })
     }
 
-    /// Turns synthesis of recognized speech on or off. While off, speech
-    /// is still transcribed but not spoken (the real voice is in use).
+    /// Turns listening and speaking on or off. While off (the real voice is
+    /// in use), speech is not recognized at all; typed text is still spoken.
     pub fn set_speaking(&self, speaking: bool) {
         self.speaking.store(speaking, Ordering::Relaxed);
     }
@@ -266,6 +269,7 @@ fn listen_loop(
     mut stt: impl SpeechToText,
     mut mic: rtrb::Consumer<f32>,
     stop: &AtomicBool,
+    speaking: &AtomicBool,
     pause_ms: &AtomicU32,
     events: &mpsc::Sender<PipelineEvent>,
     jobs: &mpsc::Sender<Job>,
@@ -274,6 +278,7 @@ fn listen_loop(
     const CHUNK: usize = SAMPLE_RATE as usize / 50;
     let mut buffer = Vec::with_capacity(CHUNK * 8);
     let mut hearing = false;
+    let mut listening = false;
     let _ = events.send(PipelineEvent::Ready);
 
     while !stop.load(Ordering::Relaxed) {
@@ -287,6 +292,19 @@ fn listen_loop(
             buffer.extend(chunk);
         }
 
+        if !speaking.load(Ordering::Relaxed) {
+            // The real voice is in use: what was said is nobody's business.
+            if std::mem::take(&mut listening) {
+                stt.reset();
+                let _ = events.send(PipelineEvent::Partial(String::new()));
+                if std::mem::take(&mut hearing) {
+                    let _ = events.send(PipelineEvent::Hearing(false));
+                }
+            }
+            continue;
+        }
+        listening = true;
+
         stt.set_pause(pause_ms.load(Ordering::Relaxed) as f32 / 1000.0);
         for hypothesis in stt.accept(SAMPLE_RATE, &buffer) {
             if hearing == hypothesis.is_final {
@@ -298,7 +316,8 @@ fn listen_loop(
                 continue;
             }
             let _ = events.send(PipelineEvent::Partial(String::new()));
-            if hypothesis.text.is_empty() {
+            // Recognizing takes a moment; the source may have changed.
+            if hypothesis.text.is_empty() || !speaking.load(Ordering::Relaxed) {
                 continue;
             }
             // Audio that arrived while recognizing is part of the delay.

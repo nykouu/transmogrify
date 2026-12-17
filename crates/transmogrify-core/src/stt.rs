@@ -58,6 +58,8 @@ pub struct Hypothesis {
 pub trait SpeechToText: Send {
     /// Feeds mono audio and returns what changed, oldest first.
     fn accept(&mut self, sample_rate: u32, samples: &[f32]) -> Vec<Hypothesis>;
+    /// Forgets the phrase in progress.
+    fn reset(&mut self);
     /// Sets the silence after speech that ends a phrase.
     fn set_pause(&mut self, seconds: f32);
 }
@@ -378,6 +380,17 @@ impl SpeechToText for PhraseListener {
         }
         self.incoming = rest.to_vec();
         heard
+    }
+
+    fn reset(&mut self) {
+        let pause = self.endpointer.pause;
+        self.endpointer = Endpointer::new();
+        self.endpointer.pause = pause;
+        self.vad.reset();
+        self.resampler = None;
+        self.incoming.clear();
+        self.phrase.clear();
+        self.eager = None;
     }
 
     fn set_pause(&mut self, seconds: f32) {

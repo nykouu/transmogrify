@@ -67,7 +67,8 @@ The first build also downloads the prebuilt sherpa-onnx library (about
 3. Click the big icon (or press `Ctrl+T`) to switch between your real voice
    (yellow ring, "Passthrough") and the transformed voice (blue ring). The
    transcript shows what was heard, and the line under the meters shows the
-   delay from the end of your words to the start of the voice.
+   delay from the end of your words to the start of the voice. In Passthrough
+   your speech is not recognized, so there is no transcript.
 4. Type in the box at the bottom and press Enter to speak text with the
    active voice (it works in Passthrough too, mixed with your own voice).
 5. The **Presets** tab lists your voices. **New Voice** (`Ctrl+N`) makes one
@@ -205,7 +206,7 @@ Turn it on in Preferences › OSC. By default Transmogrify listens on UDP port
 
 | Transmogrify sends | Argument |
 | --- | --- |
-| `/transmogrify/transcript` | string, for each recognized or typed phrase |
+| `/transmogrify/transcript` | string, for each phrase recognized (not in Passthrough) or typed |
 | `/transmogrify/speaking` | bool, when the virtual microphone starts or stops carrying sound |
 | `/transmogrify/preset` | string, the active voice |
 | `/transmogrify/source` | `"voice"` or `"real"` |
@@ -213,7 +214,7 @@ Turn it on in Preferences › OSC. By default Transmogrify listens on UDP port
 
 The **VRChat** profile is optional. It switches to VRChat's ports (listen on
 9001, send to 9000), silences the microphone while you are muted in game,
-shows speech in the chatbox (can be turned off), and switches voices from an
+shows the transcript in the chatbox (can be turned off), and switches voices from an
 Int avatar parameter named `TransmogrifyPreset`. Only one program can listen
 on port 9001, so it cannot run beside another VRChat OSC tool yet.
 

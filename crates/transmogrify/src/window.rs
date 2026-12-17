@@ -1039,6 +1039,12 @@ pub fn say(state: &State, text: &str) {
 pub fn set_source(state: &State, source: OutputSource) {
     if state.source.get() != source {
         osc_send(state, OscStatus::UsingVoice(source == OutputSource::Voice));
+        // Passthrough does not follow what is said, so show nothing old.
+        if source == OutputSource::Passthrough {
+            state.previous_line.borrow_mut().clear();
+            state.current_line.borrow_mut().clear();
+            state.partial.borrow_mut().clear();
+        }
     }
     state.source.set(source);
     if let Some(engine) = state.engine.borrow().as_ref() {
