@@ -101,13 +101,56 @@ pub enum OscCommand {
     /// `None` toggles.
     UseVoice(Option<bool>),
     Say(String),
+    /// Speaks the n-th quick phrase (from 1).
+    Phrase(usize),
+    PhraseId(u32),
     /// Plays or stops the n-th sound (from 1); 0 stops all of them.
     Sound(usize),
     SoundName(String),
+    SoundId(u32),
     /// `None` toggles.
     Music(Option<bool>),
     /// VRChat's own mute state changed.
     GameMuted(bool),
+}
+
+impl OscCommand {
+    /// Reads a command as keys and the command line give it: a word, and
+    /// after a slash its value, as in `mute`, `mute/on` or `preset/Gremlin`.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let (word, value) = match text.split_once('/') {
+            Some((word, value)) => (word, Some(value)),
+            None => (text, None),
+        };
+        let switch = match value {
+            None => Some(None),
+            Some("on") => Some(Some(true)),
+            Some("off") => Some(Some(false)),
+            Some(_) => None,
+        };
+        // A number is a position; anything else a name.
+        let number = value.and_then(|value| value.parse::<usize>().ok());
+        let filled = value.filter(|value| !value.trim().is_empty());
+        match word {
+            "mute" => switch.map(Self::Mute),
+            "voice" => switch.map(Self::UseVoice),
+            "music" => switch.map(Self::Music),
+            "stop-sounds" if value.is_none() => Some(Self::Sound(0)),
+            "preset" => Some(match number {
+                Some(index) => Self::PresetIndex(index),
+                None => Self::PresetName(filled?.to_string()),
+            }),
+            "sound" => Some(match number {
+                Some(index) => Self::Sound(index),
+                None => Self::SoundName(filled?.to_string()),
+            }),
+            "sound-id" => value?.parse().ok().map(Self::SoundId),
+            "say" => Some(Self::Say(filled?.to_string())),
+            "phrase" => number.map(Self::Phrase),
+            "phrase-id" => value?.parse().ok().map(Self::PhraseId),
+            _ => None,
+        }
+    }
 }
 
 /// Something to tell other programs.
@@ -151,6 +194,11 @@ pub fn parse(message: &OscMessage, vrchat: bool) -> Option<OscCommand> {
         })),
         "/transmogrify/say" => match first? {
             OscType::String(text) if !text.trim().is_empty() => Some(OscCommand::Say(text.clone())),
+            _ => None,
+        },
+        "/transmogrify/phrase" => match first? {
+            OscType::Int(number) => Some(OscCommand::Phrase(usize::try_from(*number).ok()?)),
+            OscType::Float(number) => Some(OscCommand::Phrase(number.max(0.0) as usize)),
             _ => None,
         },
         "/transmogrify/sound" => match first? {
@@ -321,6 +369,26 @@ fn flatten(packet: OscPacket) -> Vec<OscMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_commands_from_keys_and_the_command_line() {
+        let read = OscCommand::from_text;
+        assert_eq!(read("mute"), Some(OscCommand::Mute(None)));
+        assert_eq!(read("mute/off"), Some(OscCommand::Mute(Some(false))));
+        assert_eq!(read("mute/maybe"), None);
+        assert_eq!(read("preset/2"), Some(OscCommand::PresetIndex(2)));
+        assert_eq!(
+            read("preset/AC/DC"),
+            Some(OscCommand::PresetName("AC/DC".into()))
+        );
+        assert_eq!(read("preset"), None);
+        assert_eq!(read("say/ "), None);
+        assert_eq!(read("stop-sounds"), Some(OscCommand::Sound(0)));
+        assert_eq!(read("sound-id/7"), Some(OscCommand::SoundId(7)));
+        assert_eq!(read("phrase/1"), Some(OscCommand::Phrase(1)));
+        assert_eq!(read("phrase/first"), None);
+        assert_eq!(read(""), None);
+    }
 
     fn msg(addr: &str, args: Vec<OscType>) -> OscMessage {
         OscMessage {

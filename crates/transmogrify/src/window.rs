@@ -23,9 +23,13 @@ use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
 
 use crate::i18n::tr;
 use crate::processing_view::ProcessingView;
+use crate::shortcuts::Shortcuts;
 use crate::sounds_view::SoundsView;
 use crate::tray::{Tray, TrayCommand, TrayState};
-use crate::{downloads, new_voice, preferences, presets_view, processing_view, sounds_view, tour};
+use crate::{
+    downloads, new_voice, phrases, preferences, presets_view, processing_view, shortcuts,
+    sounds_view, tour,
+};
 
 const RING_SIZE: i32 = 208;
 const AVATAR_SIZE: i32 = 144;
@@ -59,6 +63,7 @@ pub struct State {
     pub store: PresetStore,
     pub settings: RefCell<Settings>,
     pub osc: RefCell<Option<OscServer>>,
+    pub shortcuts: Shortcuts,
     /// The microphone's filters and plugins.
     pub processing: RefCell<ChainConfig>,
     pub processing_view: ProcessingView,
@@ -264,6 +269,12 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         .css_classes(["suggested-action"])
         .build();
     let say_box = gtk::Box::builder().spacing(6).margin_top(6).build();
+    let phrases = gtk::MenuButton::builder()
+        .icon_name("user-bookmarks-symbolic")
+        .tooltip_text(tr("Quick Phrases"))
+        .direction(gtk::ArrowType::Up)
+        .build();
+    say_box.append(&phrases);
     say_box.append(&say_entry);
     say_box.append(&say_button);
 
@@ -466,6 +477,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         tray: RefCell::new(None),
         settings: RefCell::new(settings),
         osc: RefCell::new(None),
+        shortcuts: Shortcuts::default(),
         game_muted: Cell::new(false),
         speaking: Cell::new(false),
         quiet_ticks: Cell::new(0),
@@ -616,6 +628,19 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         move |_| say()
     });
     say_button.connect_clicked(move |_| say());
+    phrases::connect(&state, &phrases, &say_entry);
+
+    let control_action = gio::SimpleAction::new("control", Some(glib::VariantTy::STRING));
+    control_action.connect_activate({
+        let state = state.clone();
+        move |_, command| {
+            let text = command.and_then(|command| command.str());
+            if let Some(command) = text.and_then(OscCommand::from_text) {
+                run_command(&state, command);
+            }
+        }
+    });
+    window.add_action(&control_action);
 
     let start_audio = {
         let state = state.clone();
@@ -677,6 +702,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
     processing_view::connect(&state);
     sounds_view::connect(&state);
     start_osc(&state);
+    shortcuts::connect(&state);
     apply_tray(&state);
     if !state.settings.borrow().tour_done {
         // Wait until the window is on screen before showing the tour.
@@ -1079,78 +1105,103 @@ fn handle_osc_commands(state: &State) {
         }
     }
     for command in commands {
-        match command {
-            OscCommand::PresetIndex(index) => {
-                let voice = match index {
-                    0 => Some(ActiveVoice::None),
-                    1 => Some(ActiveVoice::Default),
-                    _ => state
-                        .presets
-                        .borrow()
-                        .get(index - 2)
-                        .map(|p| ActiveVoice::Preset(p.id.clone())),
-                };
-                if let Some(voice) = voice {
-                    activate_voice(state, voice);
-                }
-            }
-            OscCommand::PresetName(name) => {
-                let wanted = name.to_lowercase();
-                let preset = state
+        run_command(state, command);
+    }
+}
+
+/// Does what another program, a key or the command line asked for.
+pub fn run_command(state: &State, command: OscCommand) {
+    match command {
+        OscCommand::PresetIndex(index) => {
+            let voice = match index {
+                0 => Some(ActiveVoice::None),
+                1 => Some(ActiveVoice::Default),
+                _ => state
                     .presets
                     .borrow()
-                    .iter()
-                    .find(|p| p.name.to_lowercase() == wanted)
-                    .map(|p| ActiveVoice::Preset(p.id.clone()));
-                let voice = preset.or(match wanted.as_str() {
-                    "none" => Some(ActiveVoice::None),
-                    "default voice" | "default" => Some(ActiveVoice::Default),
-                    _ => None,
-                });
-                if let Some(voice) = voice {
-                    activate_voice(state, voice);
-                }
+                    .get(index - 2)
+                    .map(|p| ActiveVoice::Preset(p.id.clone())),
+            };
+            if let Some(voice) = voice {
+                activate_voice(state, voice);
             }
-            OscCommand::Mute(muted) => set_muted(state, muted.unwrap_or(!state.muted.get())),
-            OscCommand::UseVoice(voice) => {
-                let voice = voice.unwrap_or(state.source.get() == OutputSource::Passthrough);
-                let ready = state.voice_status.get() == VoiceStatus::Ready;
-                set_source(
-                    state,
-                    if voice && ready {
-                        OutputSource::Voice
-                    } else {
-                        OutputSource::Passthrough
-                    },
-                );
-                refresh(state);
+        }
+        OscCommand::PresetName(name) => {
+            let wanted = name.to_lowercase();
+            let presets = state.presets.borrow().clone();
+            let preset = presets
+                .iter()
+                .find(|p| p.name.to_lowercase() == wanted)
+                .or_else(|| presets.iter().find(|p| p.id == name))
+                .map(|p| ActiveVoice::Preset(p.id.clone()));
+            let voice = preset.or(match wanted.as_str() {
+                "none" => Some(ActiveVoice::None),
+                "default voice" | "default" => Some(ActiveVoice::Default),
+                _ => None,
+            });
+            if let Some(voice) = voice {
+                activate_voice(state, voice);
             }
-            OscCommand::Say(text) => say(state, &text),
-            OscCommand::Sound(0) => sounds_view::stop_sounds(state),
-            OscCommand::Sound(index) => {
-                let id = state.sounds.borrow().sounds.get(index - 1).map(|s| s.id);
-                if let Some(id) = id {
-                    sounds_view::toggle_sound(state, id);
-                }
+        }
+        OscCommand::Mute(muted) => set_muted(state, muted.unwrap_or(!state.muted.get())),
+        OscCommand::UseVoice(voice) => {
+            let voice = voice.unwrap_or(state.source.get() == OutputSource::Passthrough);
+            let ready = state.voice_status.get() == VoiceStatus::Ready;
+            set_source(
+                state,
+                if voice && ready {
+                    OutputSource::Voice
+                } else {
+                    OutputSource::Passthrough
+                },
+            );
+            refresh(state);
+        }
+        OscCommand::Say(text) => say(state, &text),
+        OscCommand::Phrase(number) => {
+            let phrase = number
+                .checked_sub(1)
+                .and_then(|index| state.settings.borrow().phrases.get(index).cloned());
+            if let Some(phrase) = phrase {
+                say(state, &phrase.text);
             }
-            OscCommand::SoundName(name) => {
-                let wanted = name.to_lowercase();
-                let id = state
-                    .sounds
-                    .borrow()
-                    .sounds
-                    .iter()
-                    .find(|s| s.name.to_lowercase() == wanted)
-                    .map(|s| s.id);
-                if let Some(id) = id {
-                    sounds_view::toggle_sound(state, id);
-                }
+        }
+        OscCommand::PhraseId(id) => {
+            let phrases = state.settings.borrow().phrases.clone();
+            if let Some(phrase) = phrases.iter().find(|p| p.id == id) {
+                say(state, &phrase.text);
             }
-            OscCommand::Music(playing) => sounds_view::set_music_playing(state, playing),
-            OscCommand::GameMuted(muted) => {
-                state.game_muted.set(muted);
-                apply_mute(state);
+        }
+        OscCommand::Sound(0) => sounds_view::stop_sounds(state),
+        OscCommand::Sound(index) => {
+            let id = state.sounds.borrow().sounds.get(index - 1).map(|s| s.id);
+            if let Some(id) = id {
+                sounds_view::toggle_sound(state, id);
             }
+        }
+        OscCommand::SoundId(id) => {
+            let known = state.sounds.borrow().sounds.iter().any(|s| s.id == id);
+            if known {
+                sounds_view::toggle_sound(state, id);
+            }
+        }
+        OscCommand::SoundName(name) => {
+            let wanted = name.to_lowercase();
+            let id = state
+                .sounds
+                .borrow()
+                .sounds
+                .iter()
+                .find(|s| s.name.to_lowercase() == wanted)
+                .map(|s| s.id);
+            if let Some(id) = id {
+                sounds_view::toggle_sound(state, id);
+            }
+        }
+        OscCommand::Music(playing) => sounds_view::set_music_playing(state, playing),
+        OscCommand::GameMuted(muted) => {
+            state.game_muted.set(muted);
+            apply_mute(state);
         }
     }
 }
@@ -1159,6 +1210,10 @@ fn handle_osc_commands(state: &State) {
 pub fn say(state: &State, text: &str) {
     let text = text.trim();
     if text.is_empty() {
+        return;
+    }
+    if state.active.borrow().is_none() {
+        state.toast(&tr("Choose a voice in Presets to speak text"));
         return;
     }
     if let Some(pipeline) = state.pipeline.borrow().as_ref() {

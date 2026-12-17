@@ -80,7 +80,8 @@ The first build also downloads the prebuilt sherpa-onnx library (about
    your speech is not recognized, so there is no transcript; the voice stays
    loaded so that switching back is instant.
 6. Type in the box at the bottom and press Enter to speak text with the
-   active voice (it works in Passthrough too, mixed with your own voice).
+   active voice (it works in Passthrough too, mixed with your own voice). The
+   bookmark button beside it keeps **quick phrases** to speak with one click.
 7. The headphones button lets you hear what others hear: the transformed
    voice, or your real one in Passthrough. Use headphones, or the microphone
    will pick it up again.
@@ -195,6 +196,27 @@ TRANSMOGRIFY_VOICE=supertonic TRANSMOGRIFY_SPEAKER=3 cargo run --release -p tran
 TRANSMOGRIFY_SAMPLE=~/my-character.wav cargo run --release -p transmogrify
 ```
 
+## Keys that work in other apps
+
+**Preferences → Shortcuts** lists everything a key can do: mute, switch between
+your real and the transformed voice, pick a voice, play a sound or the music,
+and speak a quick phrase. **Choose Keys…** opens your desktop's own dialog (it
+needs the GlobalShortcuts portal, which KDE Plasma, GNOME 48 and Hyprland
+have).
+
+On any other desktop or window manager, tie keys to commands; each action has a
+button that copies its command. They control the copy that is running:
+
+```sh
+transmogrify --mute                 # or --mute on, --mute off
+transmogrify --toggle-voice
+transmogrify --preset Gremlin       # or a number, see below
+transmogrify --sound "Air Horn"     # --stop-sounds stops them all
+transmogrify --music
+transmogrify --say "Be right back"
+transmogrify --phrase 1
+```
+
 ## OSC
 
 Turn it on in Preferences › OSC. By default Transmogrify listens on UDP port
@@ -206,6 +228,7 @@ Turn it on in Preferences › OSC. By default Transmogrify listens on UDP port
 | `/transmogrify/mute` | bool, or nothing to toggle | Mute |
 | `/transmogrify/source` | `"voice"` / `"real"`, bool, or nothing to toggle | Transformed or real voice |
 | `/transmogrify/say` | string | Speak the text |
+| `/transmogrify/phrase` | int (1 = first quick phrase) | Speak a quick phrase |
 | `/transmogrify/sound` | int (1 = first sound, 0 = stop all) or a name | Play or stop a sound |
 | `/transmogrify/music` | bool, or nothing to toggle | Play or pause the music |
 

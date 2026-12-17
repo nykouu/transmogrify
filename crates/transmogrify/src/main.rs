@@ -5,12 +5,15 @@
 
 mod add_filter;
 mod autostart;
+mod control;
 mod downloads;
 mod i18n;
 mod new_voice;
+mod phrases;
 mod preferences;
 mod presets_view;
 mod processing_view;
+mod shortcuts;
 mod sounds_view;
 mod tour;
 mod tray;
@@ -58,7 +61,15 @@ fn main() -> glib::ExitCode {
                 app.quit();
             })
             .build();
-        app.add_action_entries([quit, about, restart]);
+        let control = gio::ActionEntry::builder(control::ACTION)
+            .parameter_type(Some(glib::VariantTy::STRING))
+            .activate(|app: &adw::Application, _, command| {
+                if let Some(window) = app.windows().first() {
+                    let _ = WidgetExt::activate_action(window, "win.control", command);
+                }
+            })
+            .build();
+        app.add_action_entries([quit, about, restart, control]);
         app.set_accels_for_action("app.quit", &["<Control>q"]);
         app.set_accels_for_action("win.toggle-mute", &["<Control>m"]);
         app.set_accels_for_action("win.toggle-voice", &["<Control>t"]);
@@ -115,7 +126,8 @@ fn main() -> glib::ExitCode {
 
 /// Options that only print something.
 fn run_without_window() -> Option<glib::ExitCode> {
-    match std::env::args().nth(1)?.as_str() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first()?.as_str() {
         "--version" => println!("Transmogrify {}", env!("CARGO_PKG_VERSION")),
         "--list-plugins" => {
             for plugin in transmogrify_plugins::scan(|_| {}) {
@@ -127,7 +139,7 @@ fn run_without_window() -> Option<glib::ExitCode> {
                 );
             }
         }
-        _ => return None,
+        _ => return control::run(&args),
     }
     Some(glib::ExitCode::SUCCESS)
 }

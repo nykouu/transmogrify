@@ -3,9 +3,11 @@ crates/transmogrify/src/add_filter.rs
 crates/transmogrify/src/downloads.rs
 crates/transmogrify/src/main.rs
 crates/transmogrify/src/new_voice.rs
+crates/transmogrify/src/phrases.rs
 crates/transmogrify/src/preferences.rs
 crates/transmogrify/src/presets_view.rs
 crates/transmogrify/src/processing_view.rs
+crates/transmogrify/src/shortcuts.rs
 crates/transmogrify/src/sounds_view.rs
 crates/transmogrify/src/tour.rs
 crates/transmogrify/src/tray.rs

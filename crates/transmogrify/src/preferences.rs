@@ -7,6 +7,7 @@ use transmogrify_core::audio::list_inputs;
 
 use crate::autostart;
 use crate::i18n::tr;
+use crate::shortcuts;
 use crate::window::State;
 
 pub fn present(state: &Rc<State>) {
@@ -58,7 +59,12 @@ pub fn present(state: &Rc<State>) {
 
     dialog.add(&general_page(state));
     dialog.add(&page);
+    dialog.add(&shortcuts_page(state));
     dialog.add(&osc_page(state));
+    dialog.connect_closed({
+        let state = state.clone();
+        move |_| state.shortcuts.connect_changed(None)
+    });
     dialog.present(Some(&state.widgets.window));
 }
 
@@ -189,6 +195,78 @@ pub fn microphone_row(state: &Rc<State>) -> adw::ComboRow {
         }
     });
     microphone
+}
+
+/// Keys that work while another app has the focus.
+fn shortcuts_page(state: &Rc<State>) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .title(tr("Shortcuts"))
+        .icon_name("preferences-desktop-keyboard-shortcuts-symbolic")
+        .build();
+    let available = state.shortcuts.available();
+    let group = adw::PreferencesGroup::builder()
+        .title(tr("Global Shortcuts"))
+        .description(if available {
+            tr("Keys that work while you are in another app. Your desktop asks for them and remembers them")
+        } else {
+            tr("Your desktop does not let apps set global keys. Copy a command and tie it to a key in the desktop’s keyboard settings")
+        })
+        .build();
+    if available {
+        let choose = gtk::Button::builder()
+            .label(tr("Choose Keys…"))
+            .valign(gtk::Align::Center)
+            .build();
+        choose.connect_clicked({
+            let state = state.clone();
+            move |_| shortcuts::choose(&state)
+        });
+        group.set_header_suffix(Some(&choose));
+    }
+    page.add(&group);
+
+    let list = adw::PreferencesGroup::builder()
+        .title(tr("Actions"))
+        .build();
+    let mut keys = Vec::new();
+    for action in shortcuts::actions(state) {
+        let command = action.command();
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(&action.title)
+            .title_lines(1)
+            .subtitle(&command)
+            .subtitle_lines(1)
+            .build();
+        let key = gtk::Label::builder().css_classes(["dimmed"]).build();
+        let copy = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text(tr("Copy Command"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        copy.connect_clicked(move |button| button.clipboard().set_text(&command));
+        row.add_suffix(&key);
+        row.add_suffix(&copy);
+        list.add(&row);
+        keys.push((action.id, key));
+    }
+    page.add(&list);
+
+    let show = {
+        let state = Rc::downgrade(state);
+        move || {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            for (id, label) in &keys {
+                label.set_label(&state.shortcuts.key(id).unwrap_or_default());
+            }
+        }
+    };
+    show();
+    state.shortcuts.connect_changed(Some(Box::new(show)));
+    page
 }
 
 /// OSC control, with VRChat as an optional profile on top.

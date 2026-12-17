@@ -97,7 +97,18 @@ jobs:
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     steps:
-      - run: if command -v dnf; then dnf install -y git xz curl; else zypper --non-interactive install git tar gzip xz curl; fi
+      # openSUSE's download server often times out; it recovers in minutes.
+      - run: |
+          for try in 1 2 3 4 5 6; do
+            if command -v dnf; then
+              dnf install -y git xz curl && exit 0
+            else
+              zypper --non-interactive refresh && zypper --non-interactive install git tar gzip xz curl && exit 0
+            fi
+            echo "try $try failed; waiting"
+            sleep 90
+          done
+          exit 1
       - uses: actions/checkout@v7
       - name: Install build dependencies
         run: packaging/rpm/build.sh deps

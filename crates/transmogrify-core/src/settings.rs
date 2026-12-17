@@ -27,8 +27,20 @@ pub struct Settings {
     pub tray: bool,
     /// Start without showing the window when started at login.
     pub start_hidden: bool,
+    /// Ids of the actions the user was offered keys for.
+    pub shortcuts: Vec<String>,
     /// OSC control and the VRChat profile.
     pub osc: crate::osc::OscSettings,
+    /// Lines to speak with one click or key.
+    #[serde(rename = "phrase")]
+    pub phrases: Vec<Phrase>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Phrase {
+    /// Stays the same when others are removed.
+    pub id: u32,
+    pub text: String,
 }
 
 impl Default for Settings {
@@ -42,7 +54,9 @@ impl Default for Settings {
             light_mode: false,
             tray: false,
             start_hidden: true,
+            shortcuts: Vec::new(),
             osc: Default::default(),
+            phrases: Vec::new(),
         }
     }
 }
@@ -70,6 +84,19 @@ impl Settings {
             }),
             Err(_) => Self::default(),
         }
+    }
+
+    /// Keeps `text` as a quick phrase, unless it is empty or already kept.
+    pub fn add_phrase(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() || self.phrases.iter().any(|phrase| phrase.text == text) {
+            return;
+        }
+        let last = self.phrases.iter().map(|phrase| phrase.id).max();
+        self.phrases.push(Phrase {
+            id: last.unwrap_or(0) + 1,
+            text: text.to_string(),
+        });
     }
 
     pub fn save(&self) {
@@ -100,6 +127,12 @@ mod tests {
         assert_eq!(settings.input_device, None);
         assert_eq!(settings.noise_suppression, None);
         assert_eq!(settings.pause, crate::stt::DEFAULT_PAUSE_SECS);
+        let mut settings = settings;
+        settings.add_phrase(" Hello there ");
+        settings.add_phrase("Hello there");
+        settings.add_phrase(" ");
+        settings.shortcuts.push("mute".into());
+        assert_eq!(settings.phrases.len(), 1);
         let text = toml::to_string_pretty(&settings).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);
     }
