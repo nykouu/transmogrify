@@ -54,6 +54,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-12-17">
+      <description>
+        <p>More natural voices with less delay on a graphics card (Qwen3-TTS), quick phrases, global shortcuts, and commands to control the app</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-17">
       <description>
         <p>New: a soundboard, background music for each voice, and None, which uses only the filters and far less memory. Passthrough no longer recognizes speech. OSC preset numbers moved up by one: 0 is None, 1 is Default Voice, 2 is the first preset</p>
