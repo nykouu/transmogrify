@@ -6,6 +6,7 @@ pub mod audio;
 pub mod chain;
 pub mod denoise;
 pub mod filters;
+pub mod memory;
 pub mod microphone;
 pub mod models;
 pub mod numbers;

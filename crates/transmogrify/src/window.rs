@@ -29,7 +29,7 @@ use crate::shortcuts::Shortcuts;
 use crate::sounds_view::SoundsView;
 use crate::tray::{Tray, TrayCommand, TrayState};
 use crate::{
-    downloads, new_voice, phrases, preferences, presets_view, processing_view, shortcuts,
+    downloads, new_voice, phrases, pictures, preferences, presets_view, processing_view, shortcuts,
     sounds_view, tour,
 };
 
@@ -1322,7 +1322,7 @@ pub fn refresh(state: &State) {
         let texture = preset
             .as_ref()
             .and_then(|p| state.store.icon_path(p))
-            .and_then(|path| gdk::Texture::from_filename(path).ok());
+            .and_then(|path| pictures::load(&path));
         widgets.avatar.set_custom_image(texture.as_ref());
     } else {
         widgets

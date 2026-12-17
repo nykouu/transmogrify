@@ -465,13 +465,7 @@ impl AudioEngine {
         std::thread::spawn(move || {
             let io = pipeline.finish();
             drop(pipeline);
-            // The models were large; hand their memory back to the system
-            // instead of keeping it for later.
-            #[cfg(target_env = "gnu")]
-            // SAFETY: has no preconditions.
-            unsafe {
-                libc::malloc_trim(0);
-            }
+            crate::memory::release();
             if let Ok(mut slot) = slot.lock() {
                 *slot = io;
             }

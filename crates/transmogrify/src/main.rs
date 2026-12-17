@@ -10,6 +10,7 @@ mod downloads;
 mod i18n;
 mod new_voice;
 mod phrases;
+mod pictures;
 mod preferences;
 mod presets_view;
 mod processing_view;
@@ -33,6 +34,7 @@ use crate::i18n::tr;
 static RESTART: AtomicBool = AtomicBool::new(false);
 
 fn main() -> glib::ExitCode {
+    transmogrify_core::memory::configure();
     // Plugins run in copies of this program; those go no further than this.
     transmogrify_plugins::run_if_requested();
     if let Some(code) = run_without_window() {

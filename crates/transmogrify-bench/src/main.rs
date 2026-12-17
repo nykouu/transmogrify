@@ -164,6 +164,7 @@ impl PhraseRow {
 }
 
 fn main() -> Result<()> {
+    transmogrify_core::memory::configure();
     transmogrify_core::qwen_host::run_if_requested();
     let mut options = parse_args()?;
     if !stt_installed(&options.models) || !voice_installed(&options.models, options.voice_model) {

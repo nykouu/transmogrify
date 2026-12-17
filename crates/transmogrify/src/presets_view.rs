@@ -171,7 +171,7 @@ fn card(
         .build();
     if let Some(texture) = preset
         .and_then(|p| state.store.icon_path(p))
-        .and_then(|path| gdk::Texture::from_filename(path).ok())
+        .and_then(|path| crate::pictures::load(&path))
     {
         avatar.set_custom_image(Some(&texture));
     }
