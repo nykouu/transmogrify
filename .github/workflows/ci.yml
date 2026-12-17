@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Ubuntu 24.04: the oldest supported base (GTK 4.14, libadwaita 1.5).
+    runs-on: ubuntu-latest
+    container: public.ecr.aws/docker/library/ubuntu:24.04
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: packaging/deb/build.sh deps
+      - name: Install Rust
+        run: curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt
+      - name: Formatting
+        run: . "$HOME/.cargo/env" && cargo fmt --check
+      - name: Clippy
+        run: . "$HOME/.cargo/env" && cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: . "$HOME/.cargo/env" && cargo test --locked --workspace
+      - name: Validate desktop entry and AppStream data
+        run: |
+          desktop-file-validate data/io.github.nykouu.Transmogrify.desktop
+          appstreamcli validate --no-net data/io.github.nykouu.Transmogrify.metainfo.xml
+          packaging/check-version.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"

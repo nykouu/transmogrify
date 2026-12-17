@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 nykouu -->
+<component type="desktop-application">
+  <id>io.github.nykouu.Transmogrify</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Transmogrify</name>
+  <summary>Speak in another voice</summary>
+  <developer id="io.github.nykouu">
+    <name>nykouu</name>
+  </developer>
+  <description>
+    <p>
+      Transmogrify listens to your microphone and publishes a virtual one that
+      other apps can use, with your own voice cleaned up or another voice
+      speaking your words. Everything runs on your own computer.
+    </p>
+    <ul>
+      <li>Make a voice from a short recording, or use one of the built-in voices</li>
+      <li>Type text and have it spoken</li>
+      <li>Clean up your microphone with noise suppression, a gate, a compressor and more</li>
+      <li>Add your own CLAP, LV2 and VST plugins</li>
+      <li>Switch voices from other programs through OSC</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.nykouu.Transmogrify.desktop</launchable>
+  <url type="homepage">https://github.com/nykouu/transmogrify</url>
+  <url type="bugtracker">https://github.com/nykouu/transmogrify/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The voice that is live</caption>
+      <image>https://raw.githubusercontent.com/nykouu/transmogrify/main/docs/screenshots/voice.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Filters for the microphone</caption>
+      <image>https://raw.githubusercontent.com/nykouu/transmogrify/main/docs/screenshots/processing.png</image>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>transmogrify</binary>
+    <mediatype>application/x-transmogrify-voice</mediatype>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+  </categories>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-16">
+      <description>
+        <p>First release: voices made from a recording, a Processing tab with filters and plugins, a tray icon, and OSC control</p>
+      </description>
+    </release>
+  </releases>
+</component>

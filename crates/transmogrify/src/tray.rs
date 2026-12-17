@@ -119,7 +119,11 @@ impl Tray {
         };
         // At login the bar may start later than this app; the icon appears
         // once there is a place for it.
-        let handle = icon.assume_sni_available(true).spawn()?;
+        let handle = icon
+            .assume_sni_available(true)
+            // A Flatpak may not take the name such icons usually have.
+            .disable_dbus_name(crate::autostart::in_flatpak())
+            .spawn()?;
         Ok(Self {
             handle,
             commands,

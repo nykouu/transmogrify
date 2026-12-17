@@ -1,0 +1,190 @@
+{
+  "id": "io.github.nykouu.Transmogrify",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "50",
+  "sdk": "org.gnome.Sdk",
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable",
+    "org.freedesktop.Sdk.Extension.llvm21"
+  ],
+  "command": "transmogrify",
+  "add-extensions": {
+    "org.freedesktop.LinuxAudio.Plugins": {
+      "directory": "extensions/Plugins",
+      "version": "25.08",
+      "add-ld-path": "lib",
+      "merge-dirs": "clap;lv2;lxvst;vst3",
+      "subdirectories": true,
+      "no-autodownload": true
+    }
+  },
+  "finish-args": [
+    "--share=ipc",
+    "--share=network",
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--device=dri",
+    "--filesystem=xdg-run/pipewire-0",
+    "--filesystem=xdg-config/autostart:create",
+    "--filesystem=~/.clap:ro",
+    "--filesystem=~/.lv2:ro",
+    "--filesystem=~/.vst:ro",
+    "--filesystem=~/.vst3:ro",
+    "--talk-name=org.kde.StatusNotifierWatcher",
+    "--env=CLAP_PATH=/app/extensions/Plugins/clap",
+    "--env=VST3_PATH=/app/extensions/Plugins/vst3",
+    "--env=VST_PATH=/app/extensions/Plugins/lxvst",
+    "--env=LV2_PATH=/app/extensions/Plugins/lv2:/app/lib/lv2"
+  ],
+  "cleanup": [
+    "/include",
+    "/lib/pkgconfig",
+    "/share/man",
+    "/share/doc",
+    "*.a",
+    "*.la"
+  ],
+  "modules": [
+    {
+      "name": "lv2",
+      "buildsystem": "meson",
+      "config-opts": [
+        "--buildtype=release",
+        "-Dtests=disabled",
+        "-Ddocs=disabled",
+        "-Dplugins=disabled"
+      ],
+      "sources": [
+        {
+          "type": "git",
+          "url": "https://github.com/lv2/lv2.git",
+          "tag": "v1.18.10",
+          "commit": "0bcde338db1c63bbc503b4d1f6d7b55ed43154af"
+        }
+      ]
+    },
+    {
+      "name": "zix",
+      "buildsystem": "meson",
+      "config-opts": [
+        "--buildtype=release",
+        "-Dtests=disabled",
+        "-Ddocs=disabled",
+        "-Dbenchmarks=disabled"
+      ],
+      "sources": [
+        {
+          "type": "git",
+          "url": "https://github.com/drobilla/zix.git",
+          "tag": "v0.8.2",
+          "commit": "96163e9e071548df1bc2fb3b373c573246e9c5f7"
+        }
+      ]
+    },
+    {
+      "name": "serd",
+      "buildsystem": "meson",
+      "config-opts": [
+        "--buildtype=release",
+        "-Dtests=disabled",
+        "-Ddocs=disabled",
+        "-Dtools=disabled"
+      ],
+      "sources": [
+        {
+          "type": "git",
+          "url": "https://github.com/drobilla/serd.git",
+          "tag": "v0.32.10",
+          "commit": "849b9ecd8d6c87da79f14e2630daa084002d7555"
+        }
+      ]
+    },
+    {
+      "name": "sord",
+      "buildsystem": "meson",
+      "config-opts": [
+        "--buildtype=release",
+        "-Dtests=disabled",
+        "-Ddocs=disabled",
+        "-Dtools=disabled"
+      ],
+      "sources": [
+        {
+          "type": "git",
+          "url": "https://github.com/drobilla/sord.git",
+          "tag": "v0.16.22",
+          "commit": "5ab719fdae9b6db1204974f749dc64e62d2029af"
+        }
+      ]
+    },
+    {
+      "name": "sratom",
+      "buildsystem": "meson",
+      "config-opts": [
+        "--buildtype=release",
+        "-Dtests=disabled",
+        "-Ddocs=disabled"
+      ],
+      "sources": [
+        {
+          "type": "git",
+          "url": "https://github.com/lv2/sratom.git",
+          "tag": "v0.6.22",
+          "commit": "68bd465f0de009d58ae39e89eb029c728e74751f"
+        }
+      ]
+    },
+    {
+      "name": "lilv",
+      "buildsystem": "meson",
+      "config-opts": [
+        "--buildtype=release",
+        "-Dtests=disabled",
+        "-Ddocs=disabled",
+        "-Dtools=disabled",
+        "-Dbindings_py=disabled"
+      ],
+      "sources": [
+        {
+          "type": "git",
+          "url": "https://github.com/lv2/lilv.git",
+          "tag": "v0.28.0",
+          "commit": "2feec6a15d3300db3ac0337bafb863308a03cab6"
+        }
+      ]
+    },
+    {
+      "name": "transmogrify",
+      "buildsystem": "simple",
+      "build-options": {
+        "append-path": "/usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm21/bin",
+        "prepend-ld-library-path": "/usr/lib/sdk/llvm21/lib",
+        "build-args": [
+          "--share=network"
+        ],
+        "env": {
+          "CARGO_HOME": "/run/build/transmogrify/cargo",
+          "LIBCLANG_PATH": "/usr/lib/sdk/llvm21/lib",
+          "TRANSMOGRIFY_LOCALEDIR": "/app/share/locale"
+        }
+      },
+      "build-commands": [
+        "cargo build --release --locked -p transmogrify",
+        "./install.sh --prefix /app",
+        "install -d /app/extensions/Plugins"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": "../..",
+          "skip": [
+            "target",
+            ".flatpak-builder",
+            "out",
+            "dist"
+          ]
+        }
+      ]
+    }
+  ]
+}

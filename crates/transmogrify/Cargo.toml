@@ -15,3 +15,29 @@ env_logger = "0.11"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 gettext-rs = { version = "0.7", features = ["gettext-system"] }
+
+[package.metadata.deb]
+name = "transmogrify"
+maintainer = "nykouu <nykouu@users.noreply.github.com>"
+copyright = "2026 nykouu"
+license-file = ["../../COPYING", "0"]
+extended-description = """\
+Transmogrify listens to your microphone and publishes a virtual one that \
+other apps can use, with your own voice cleaned up by filters and plugins, or \
+another voice speaking your words. Everything runs on your own computer."""
+section = "sound"
+priority = "optional"
+# (lilv is loaded while running, for LV2 plugins)
+depends = "$auto, pipewire (>= 1.0), liblilv-0-0, hicolor-icon-theme"
+assets = [
+    ["target/release/transmogrify", "usr/bin/", "755"],
+    ["../../data/io.github.nykouu.Transmogrify.desktop", "usr/share/applications/", "644"],
+    ["../../data/io.github.nykouu.Transmogrify.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../data/io.github.nykouu.Transmogrify.mime.xml", "usr/share/mime/packages/io.github.nykouu.Transmogrify.xml", "644"],
+    ["../../data/icons/io.github.nykouu.Transmogrify.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../data/icons/hicolor/64x64/apps/io.github.nykouu.Transmogrify.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["../../data/icons/hicolor/128x128/apps/io.github.nykouu.Transmogrify.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["../../data/icons/hicolor/256x256/apps/io.github.nykouu.Transmogrify.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["../../data/icons/hicolor/512x512/apps/io.github.nykouu.Transmogrify.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    ["../../README.md", "usr/share/doc/transmogrify/", "644"],
+]

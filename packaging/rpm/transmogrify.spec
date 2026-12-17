@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Fedora and openSUSE. Builds offline from the source tarball, a tarball of
+# vendored crates and the prebuilt sherpa-onnx library;
+# packaging/rpm/make-sources.sh gets all three.
+%global sherpa 2.0.4
+%ifarch aarch64
+%global sherpa_arch aarch64
+%else
+%global sherpa_arch x64
+%endif
+
+Name:           transmogrify
+Version:        0.1.0
+Release:        1%{?dist}
+Summary:        Speak in another voice
+# Transmogrify is GPL-3.0-or-later; the vendored Rust crates and the speech
+# library are MIT/Apache-2.0/BSD/ISC/Zlib/Unicode.
+License:        GPL-3.0-or-later
+URL:            https://github.com/nykouu/transmogrify
+Source0:        %{name}-%{version}.tar.gz
+Source1:        %{name}-%{version}-vendor.tar.xz
+Source2:        https://github.com/k2-fsa/sherpa-onnx/releases/download/v%{sherpa}/sherpa-onnx-v%{sherpa}-linux-%{sherpa_arch}-static-lib.tar.bz2
+ExclusiveArch:  x86_64 aarch64
+
+BuildRequires:  cargo >= 1.92
+BuildRequires:  rust >= 1.92
+BuildRequires:  gcc
+BuildRequires:  gcc-c++
+BuildRequires:  clang-devel
+BuildRequires:  pkgconfig(gtk4) >= 4.14
+BuildRequires:  pkgconfig(libadwaita-1) >= 1.5
+BuildRequires:  pkgconfig(libpipewire-0.3) >= 1.0
+BuildRequires:  desktop-file-utils
+
+Requires:       hicolor-icon-theme
+Requires:       pipewire
+# Loaded while running, for LV2 plugins
+Requires:       liblilv-0.so.0()(64bit)
+
+%description
+Transmogrify listens to your microphone and publishes a virtual one that other
+apps can use, with your own voice cleaned up by filters and plugins, or another
+voice speaking your words. Everything runs on your own computer.
+
+%prep
+%autosetup -n %{name}-%{version} -a 1
+mkdir -p .cargo
+cat > .cargo/config.toml <<'CFG'
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+CFG
+
+%build
+export RUSTFLAGS="%{?build_rustflags}"
+export SHERPA_ONNX_ARCHIVE_DIR=%{_sourcedir}
+cargo build --release --locked --offline -p transmogrify
+
+%install
+./install.sh --prefix %{_prefix} --destdir %{buildroot}
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.nykouu.Transmogrify.desktop
+%{buildroot}%{_bindir}/transmogrify --version
+
+%files
+%license COPYING
+%doc README.md
+%{_bindir}/transmogrify
+%{_datadir}/applications/io.github.nykouu.Transmogrify.desktop
+%{_datadir}/metainfo/io.github.nykouu.Transmogrify.metainfo.xml
+%{_datadir}/mime/packages/io.github.nykouu.Transmogrify.xml
+%{_datadir}/icons/hicolor/*/apps/io.github.nykouu.Transmogrify.*
+
+%changelog
+* Wed Dec 16 2026 nykouu <nykouu@users.noreply.github.com> - 0.1.0-1
+- First release

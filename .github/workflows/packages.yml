@@ -1,0 +1,217 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds Transmogrify for every system it supports, the same way as Flamingo
+# Files and Flamingo Store (their packages.yml have the same jobs):
+#   arch      Arch Linux and derivatives             .pkg.tar.zst
+#   deb       Debian 13+, Ubuntu 24.04+              .deb
+#   rpm       Fedora 43+ and openSUSE Tumbleweed     .rpm (one of each)
+#   flatpak   any system with Flatpak
+#   appimage  anything else with glibc (Ubuntu 22.04 and newer)
+# then installs each package on a fresh copy of the oldest and newest system
+# it is for and checks that it runs and loads a plugin. release.yml calls this
+# for a tag; run it by hand from the Actions tab, or push a change to
+# packaging/ or the build, to try a change without releasing. GTK 4.14,
+# libadwaita 1.5 and PipeWire 1.0 are the floor.
+# The systems' images come from their own registries (Debian's and Ubuntu's
+# official ones from Amazon's mirror), not Docker Hub, which refuses GitHub's
+# runners at times.
+name: Packages
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - 'packaging/**'
+      - '.github/workflows/packages.yml'
+      # what the packages are made from: the build files and the data files
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - 'install.sh'
+      - 'data/**'
+
+# A newer push to a branch replaces the run of the one before.
+concurrency:
+  group: packages-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      flatpak: ${{ steps.v.outputs.flatpak }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+          # GitHub's ARM runners are free for public repositories only.
+          if [ "$PRIVATE" = true ]; then
+            echo 'flatpak=[{"arch":"x86_64","runner":"ubuntu-latest"}]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'flatpak=[{"arch":"x86_64","runner":"ubuntu-latest"},{"arch":"aarch64","runner":"ubuntu-24.04-arm"}]' >> "$GITHUB_OUTPUT"
+          fi
+
+  arch:
+    runs-on: ubuntu-latest
+    container: ghcr.io/archlinux/archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: packaging/arch/build.sh deps
+      - name: Build the Arch package
+        run: packaging/arch/build.sh out
+      - uses: actions/upload-artifact@v7
+        with: { name: arch, path: out/* }
+
+  deb:
+    runs-on: ubuntu-latest
+    # The oldest system it is for, so that it runs on the newer ones too.
+    container: public.ecr.aws/docker/library/ubuntu:24.04
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: packaging/deb/build.sh deps
+      - name: Build the .deb
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          packaging/deb/build.sh out
+      - uses: actions/upload-artifact@v7
+        with: { name: deb, path: out/* }
+
+  rpm:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: fedora, image: 'registry.fedoraproject.org/fedora:43' }
+          - { name: opensuse, image: 'registry.opensuse.org/opensuse/tumbleweed:latest' }
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - run: if command -v dnf; then dnf install -y git xz curl; else zypper --non-interactive install git tar gzip xz curl; fi
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: packaging/rpm/build.sh deps
+      - name: Build the .rpm
+        run: packaging/rpm/build.sh out
+      - uses: actions/upload-artifact@v7
+        with: { name: '${{ matrix.name }}', path: out/* }
+
+  flatpak:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.meta.outputs.flatpak) }}
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
+      options: --privileged
+      # (the image's GNOME SDK is updated in place, which on Docker's overlay
+      # failed with "Invalid cross-device link" and crashed flatpak-builder;
+      # a volume starts with the image's files and is an ordinary filesystem)
+      volumes:
+        - /var/lib/flatpak
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The action's own cache restore is broken upstream
+      # (https://github.com/flatpak/flatpak-github-actions/issues/239), so
+      # the build folder is restored and saved here; cache: true is only
+      # there to make it build with ccache.
+      - name: Restore the build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .flatpak-builder
+          key: flatpak-builder-${{ matrix.arch }}-${{ github.run_id }}
+          restore-keys: flatpak-builder-${{ matrix.arch }}-
+      - name: Build the Flatpak
+        uses: flatpak/flatpak-github-actions/flatpak-builder@401fe28a8384095fc1531b9d320b292f0ee45adb # v6.7
+        with:
+          bundle: transmogrify-${{ needs.meta.outputs.version }}-${{ matrix.arch }}.flatpak
+          manifest-path: packaging/flatpak/io.github.nykouu.Transmogrify.json
+          arch: ${{ matrix.arch }}
+          cache: true
+          restore-cache: false
+          upload-artifact: false
+      - name: Save the build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .flatpak-builder
+          key: flatpak-builder-${{ matrix.arch }}-${{ github.run_id }}
+      - uses: actions/upload-artifact@v7
+        with: { name: 'flatpak-${{ matrix.arch }}', path: '*.flatpak' }
+
+  appimage:
+    runs-on: ubuntu-latest
+    container: ghcr.io/archlinux/archlinux:latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git cargo clang wget patchelf strace xorg-server-xvfb \
+            gtk4 libadwaita pipewire lilv librsvg hicolor-icon-theme
+      - uses: actions/checkout@v7
+      - name: Build the AppImage (glibc bundled, see packaging/appimage/build.sh)
+        run: packaging/appimage/build.sh "$PWD/out"
+      - uses: actions/upload-artifact@v7
+        with: { name: appimage, path: out/*.AppImage }
+
+  # The oldest Ubuntu LTS still supported: what the AppImage catalog
+  # (appimage.github.io) tests on.
+  appimage-old-system:
+    needs: appimage
+    runs-on: ubuntu-latest
+    container: public.ecr.aws/docker/library/ubuntu:22.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: appimage, path: dist }
+      - name: Install a virtual display and some plugins
+        run: apt-get update && apt-get install -y --no-install-recommends xvfb xauth zam-plugins
+      - name: Transmogrify starts on Ubuntu 22.04 and loads plugins
+        run: |
+          chmod +x dist/*.AppImage
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          dist/*.AppImage --version
+          dist/*.AppImage --list-plugins > plugins
+          wc -l plugins
+          grep '^LV2.*Zam' plugins | head -n 3
+          code=0
+          timeout 20 xvfb-run -a dist/*.AppImage > log 2>&1 || code=$?
+          cat log
+          # Still running when the timeout stopped it (124) means it started.
+          [ "$code" = 124 ]
+
+  install:
+    needs: [arch, deb, rpm]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { artifact: arch, image: 'ghcr.io/archlinux/archlinux:latest' }
+          - { artifact: deb, image: 'public.ecr.aws/docker/library/ubuntu:24.04' }
+          - { artifact: deb, image: 'public.ecr.aws/docker/library/debian:trixie' }
+          - { artifact: deb, image: 'public.ecr.aws/docker/library/ubuntu:rolling' }
+          - { artifact: fedora, image: 'registry.fedoraproject.org/fedora:43' }
+          - { artifact: fedora, image: 'registry.fedoraproject.org/fedora:latest' }
+          - { artifact: opensuse, image: 'registry.opensuse.org/opensuse/tumbleweed:latest' }
+    name: install (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: packaging/ci }
+      - uses: actions/download-artifact@v8
+        with: { name: '${{ matrix.artifact }}', path: dist }
+      - name: Install and run
+        run: sh packaging/ci/install-test.sh dist

@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Maintainer: nykouu <nykouu@users.noreply.github.com>
+pkgname=transmogrify
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Speak in another voice: a voice changer with a virtual microphone"
+arch=('x86_64' 'aarch64')
+url="https://github.com/nykouu/transmogrify"
+license=('GPL-3.0-or-later')
+depends=('gtk4>=4.14' 'libadwaita>=1.5' 'pipewire>=1.0' 'hicolor-icon-theme'
+         # loaded while running, for LV2 plugins
+         'lilv')
+makedepends=('cargo' 'git' 'clang' 'pkgconf')
+optdepends=('yabridge: Windows plugins')
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+# (the build also downloads sherpa-onnx's static library, about 25 MB)
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release -p transmogrify
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    ./install.sh --prefix /usr --destdir "$pkgdir"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
