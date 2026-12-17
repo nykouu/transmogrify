@@ -319,8 +319,8 @@ impl SpeechToText for PhraseListener {
         self.resample(sample_rate, samples);
         let incoming = std::mem::take(&mut self.incoming);
         let mut heard = Vec::new();
-        let mut windows = incoming.chunks_exact(WINDOW);
-        for (index, window) in windows.by_ref().enumerate() {
+        let (windows, rest) = incoming.as_chunks::<WINDOW>();
+        for (index, window) in windows.iter().enumerate() {
             self.vad.accept_waveform(window);
             let voice = self.vad.detected();
             // Only the live state is used, not the detector's own segments.
@@ -376,7 +376,7 @@ impl SpeechToText for PhraseListener {
                 seconds_since_last_word: self.endpointer.silence + waiting as f32 / STT_RATE as f32,
             });
         }
-        self.incoming = windows.remainder().to_vec();
+        self.incoming = rest.to_vec();
         heard
     }
 
@@ -391,7 +391,9 @@ pub(crate) fn quietest_cut(samples: &[f32]) -> usize {
     const SPAN: usize = STT_RATE as usize / 10;
     let from = samples.len().saturating_sub(STT_RATE as usize * 3);
     samples[from..]
-        .chunks_exact(SPAN)
+        .as_chunks::<SPAN>()
+        .0
+        .iter()
         .map(|chunk| chunk.iter().map(|s| s * s).sum::<f32>())
         .enumerate()
         .min_by(|a, b| a.1.total_cmp(&b.1))

@@ -608,8 +608,8 @@ fn run_loop_inner(
 
             let mut peak = 0f32;
             let mut dropped = 0u64;
-            for sample in bytes.chunks_exact(F32_SIZE) {
-                let value = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
+            for sample in bytes.as_chunks::<F32_SIZE>().0 {
+                let value = f32::from_le_bytes(*sample);
                 peak = peak.max(value.abs());
                 if raw.push(value).is_err() {
                     dropped += 1;
@@ -679,7 +679,7 @@ fn run_loop_inner(
                 if requested > 0 {
                     frames = frames.min(requested);
                 }
-                for out in bytes.chunks_exact_mut(F32_SIZE).take(frames) {
+                for out in bytes.as_chunks_mut::<F32_SIZE>().0.iter_mut().take(frames) {
                     // Always drain both queues, even while muted, so nothing
                     // stale plays later.
                     let real = consumer.pop().unwrap_or(0.0);
@@ -775,7 +775,7 @@ fn run_loop_inner(
                 if requested > 0 {
                     frames = frames.min(requested);
                 }
-                for out in bytes.chunks_exact_mut(F32_SIZE).take(frames) {
+                for out in bytes.as_chunks_mut::<F32_SIZE>().0.iter_mut().take(frames) {
                     let value = monitor_rx.pop().unwrap_or(0.0) + preview.pop().unwrap_or(0.0);
                     out.copy_from_slice(&value.clamp(-1.0, 1.0).to_le_bytes());
                 }

@@ -16,7 +16,7 @@ trap 'rm -rf "$tmp"' EXIT
 cargo vendor --quiet --locked --versioned-dirs "$tmp/vendor" >/dev/null
 tar -C "$tmp" -cJf "$OUT/transmogrify-$VERSION-vendor.tar.xz" vendor
 sherpa=$(sed -n '/^name = "sherpa-onnx-sys"/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
-spec=$(sed -n 's/^%global sherpa *//p' packaging/rpm/transmogrify.spec)
+spec=$(sed -n 's/^%global sherpa  *\([0-9.]*\)$/\1/p' packaging/rpm/transmogrify.spec)
 [ "$sherpa" = "$spec" ] || { echo "transmogrify.spec says sherpa $spec, Cargo.lock has $sherpa" >&2; exit 1; }
 case "$(uname -m)" in aarch64) arch=aarch64 ;; *) arch=x64 ;; esac
 curl -fsSL --retry 3 -O --output-dir "$OUT" \

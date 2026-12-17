@@ -427,8 +427,8 @@ impl Instance for Vst2 {
                 Some((b'P', values)) => {
                     if let Some(set) = (*self.effect).set_parameter {
                         let count = (*self.effect).params as usize;
-                        for (index, b) in values.chunks_exact(4).take(count).enumerate() {
-                            let value = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                        for (index, b) in values.as_chunks().0.iter().take(count).enumerate() {
+                            let value = f32::from_le_bytes(*b);
                             set(self.effect, index as i32, value);
                         }
                     }

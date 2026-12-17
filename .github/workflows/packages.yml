@@ -119,9 +119,15 @@ jobs:
       # (the image's GNOME SDK is updated in place, which on Docker's overlay
       # failed with "Invalid cross-device link" and crashed flatpak-builder;
       # a volume starts with the image's files and is an ordinary filesystem)
+      # (the other two are tools on the runner that nothing here uses: the
+      # SDK extensions need their space)
       volumes:
         - /var/lib/flatpak
+        - /usr/local/lib/android:/unused/android
+        - /opt/hostedtoolcache:/unused/toolcache
     steps:
+      - name: Make room
+        run: rm -rf /unused/*/* && df -h /var/lib/flatpak
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
