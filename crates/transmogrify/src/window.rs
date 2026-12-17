@@ -2,6 +2,7 @@
 //! levels and typed speech, and a Presets view with the saved voices.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::f64::consts::TAU;
 use std::rc::Rc;
 use std::time::Duration;
@@ -15,12 +16,14 @@ use transmogrify_core::osc::{OscCommand, OscServer, OscStatus};
 use transmogrify_core::pipeline::{Pipeline, PipelineEvent, VoiceSelection};
 use transmogrify_core::presets::{Preset, PresetStore};
 use transmogrify_core::settings::Settings;
+use transmogrify_core::sounds::Soundboard;
 use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
 
 use crate::i18n::tr;
 use crate::processing_view::ProcessingView;
+use crate::sounds_view::SoundsView;
 use crate::tray::{Tray, TrayCommand, TrayState};
-use crate::{downloads, new_voice, preferences, presets_view, processing_view, tour};
+use crate::{downloads, new_voice, preferences, presets_view, processing_view, sounds_view, tour};
 
 const RING_SIZE: i32 = 208;
 const AVATAR_SIZE: i32 = 144;
@@ -31,7 +34,8 @@ const VOICE_RGB: (f64, f64, f64) = (0.208, 0.518, 0.894);
 
 const CSS: &str = "
 .preset-card { padding: 18px 6px 12px; }
-.preset-card.active { box-shadow: inset 0 0 0 2px @accent_bg_color; }
+.preset-card.active, .sound-pad.active { box-shadow: inset 0 0 0 2px @accent_bg_color; }
+.sound-pad { padding: 18px 12px; }
 ";
 
 /// Whether the transformed voice can be used.
@@ -54,6 +58,10 @@ pub struct State {
     /// The microphone's filters and plugins.
     pub processing: RefCell<ChainConfig>,
     pub processing_view: ProcessingView,
+    pub sounds: RefCell<Soundboard>,
+    /// Sounds that are playing now.
+    pub playing_sounds: RefCell<HashSet<u32>>,
+    pub sounds_view: SoundsView,
     /// While the noise gate is being set automatically: the stage, and the
     /// loudest sound so far.
     pub gate_probe: RefCell<Option<(u32, Rc<Cell<f32>>)>>,
@@ -308,6 +316,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         .build();
 
     let processing_view = ProcessingView::new();
+    let sounds_view = SoundsView::new();
 
     let stack = adw::ViewStack::new();
     stack.add_titled_with_icon(
@@ -327,6 +336,12 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         Some("processing"),
         &tr("Processing"),
         "preferences-other-symbolic",
+    );
+    stack.add_titled_with_icon(
+        &sounds_view.page,
+        Some("sounds"),
+        &tr("Sounds"),
+        "folder-music-symbolic",
     );
 
     // ── Header bar ────────────────────────────────────────────────────────
@@ -386,7 +401,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         .application(app)
         .title(tr("Transmogrify"))
         .icon_name(transmogrify_core::APP_ID)
-        .default_width(660)
+        .default_width(760)
         .default_height(760)
         .width_request(360)
         .height_request(520)
@@ -398,7 +413,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
     // The tabs move to the bottom when the header bar gets too narrow.
     let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
-        640.0,
+        720.0,
         adw::LengthUnit::Sp,
     ));
     narrow.add_setter(&switcher_bar, "reveal", Some(&true.to_value()));
@@ -421,6 +436,9 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         store,
         processing: RefCell::new(ChainConfig::load(settings.noise_suppression)),
         processing_view,
+        sounds: RefCell::new(Soundboard::load_default()),
+        playing_sounds: RefCell::default(),
+        sounds_view,
         gate_probe: RefCell::default(),
         tray: RefCell::new(None),
         settings: RefCell::new(settings),
@@ -581,6 +599,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
                 Ok(engine) => {
                     engine.set_muted(state.muted.get() || state.game_muted.get());
                     engine.set_monitoring(monitor.is_active());
+                    sounds_view::configure(&state, &engine);
                     start_pipeline(&state, &engine);
                     state.engine.replace(Some(engine));
                     set_source(&state, OutputSource::Passthrough);
@@ -626,6 +645,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
     window.add_action(&restart_action);
     presets_view::rebuild(&state);
     processing_view::connect(&state);
+    sounds_view::connect(&state);
     start_osc(&state);
     apply_tray(&state);
     if !state.settings.borrow().tour_done {
@@ -643,6 +663,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
             state.tray.replace(None);
             state.osc.replace(None);
             state.processing.borrow().save();
+            state.sounds.borrow().save();
             state.pipeline.replace(None);
             state.engine.replace(None);
         }
@@ -664,6 +685,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
             handle_osc_commands(&state);
             handle_tray(&state, app.upgrade().as_ref());
             processing_view::tick(&state);
+            sounds_view::tick(&state);
 
             let engine = state.engine.borrow();
             let Some(engine) = engine.as_ref() else {
@@ -671,14 +693,16 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
             };
             let input = meter_value(engine.take_input_peak());
             let output = meter_value(engine.take_output_peak());
+            // The ring and OSC follow the voice, not the soundboard.
+            let voice = meter_value(engine.take_voice_peak());
             input_level.set_value(decay(input_level.value(), input));
             state.input_level.set(input_level.value());
             output_level.set_value(decay(output_level.value(), output));
-            state.ring_level.set(decay(state.ring_level.get(), output));
+            state.ring_level.set(decay(state.ring_level.get(), voice));
 
             // Tell OSC listeners when the microphone starts and stops
             // carrying sound (about a third of a second of quiet ends it).
-            let audible = output > 0.2;
+            let audible = voice > 0.2;
             state.quiet_ticks.set(if audible {
                 0
             } else {
@@ -967,6 +991,27 @@ fn handle_osc_commands(state: &State) {
                 refresh(state);
             }
             OscCommand::Say(text) => say(state, &text),
+            OscCommand::Sound(0) => sounds_view::stop_sounds(state),
+            OscCommand::Sound(index) => {
+                let id = state.sounds.borrow().sounds.get(index - 1).map(|s| s.id);
+                if let Some(id) = id {
+                    sounds_view::toggle_sound(state, id);
+                }
+            }
+            OscCommand::SoundName(name) => {
+                let wanted = name.to_lowercase();
+                let id = state
+                    .sounds
+                    .borrow()
+                    .sounds
+                    .iter()
+                    .find(|s| s.name.to_lowercase() == wanted)
+                    .map(|s| s.id);
+                if let Some(id) = id {
+                    sounds_view::toggle_sound(state, id);
+                }
+            }
+            OscCommand::Music(playing) => sounds_view::set_music_playing(state, playing),
             OscCommand::GameMuted(muted) => {
                 state.game_muted.set(muted);
                 apply_mute(state);

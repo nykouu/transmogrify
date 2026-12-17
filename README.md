@@ -128,6 +128,22 @@ Record. Without one it locks onto the first voice it hears. It can let another
 voice through while you are silent if that voice is nearly as loud as yours, so
 keep the microphone close.
 
+### Sounds and background music
+
+The **Sounds** tab has a soundboard and a music track. Both are mixed into the
+virtual microphone, in Passthrough and with a transformed voice.
+
+- **Add** audio files (WAV, MP3, Ogg Vorbis, FLAC, M4A) or drop them on the tab.
+  Click a sound to play it, and again to stop it. Right-click it to rename it,
+  change its volume or remove it.
+- **Background Music** plays one file under your voice, over and over if
+  **Loop** is on.
+- **Hear Them Yourself** plays both on your speakers too. Use headphones, or the
+  microphone will pick them up.
+- Mute silences sounds and music for others as well; you still hear them.
+
+The files are copied to `~/.local/share/transmogrify/sounds`.
+
 ### Plugins
 
 **Add** also lists the LV2, VST 3, CLAP and VST 2 plugins in the usual folders.
@@ -163,6 +179,7 @@ A few things can be overridden with environment variables:
 | `TRANSMOGRIFY_INPUT` | PipeWire node name of the microphone to use, overriding Preferences |
 | `TRANSMOGRIFY_MODELS` | A different models folder |
 | `TRANSMOGRIFY_PRESETS` | A different presets folder |
+| `TRANSMOGRIFY_SOUNDS` | A different sounds folder |
 
 ```sh
 TRANSMOGRIFY_VOICE=supertonic TRANSMOGRIFY_SPEAKER=3 cargo run --release -p transmogrify
@@ -180,6 +197,8 @@ Turn it on in Preferences › OSC. By default Transmogrify listens on UDP port
 | `/transmogrify/mute` | bool, or nothing to toggle | Mute |
 | `/transmogrify/source` | `"voice"` / `"real"`, bool, or nothing to toggle | Transformed or real voice |
 | `/transmogrify/say` | string | Speak the text |
+| `/transmogrify/sound` | int (1 = first sound, 0 = stop all) or a name | Play or stop a sound |
+| `/transmogrify/music` | bool, or nothing to toggle | Play or pause the music |
 
 | Transmogrify sends | Argument |
 | --- | --- |

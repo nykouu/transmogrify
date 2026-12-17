@@ -11,6 +11,8 @@
 //! | `/transmogrify/mute` | bool, or none to toggle | Mute |
 //! | `/transmogrify/source` | `"voice"` / `"real"`, bool, or none to toggle | Voice or real voice |
 //! | `/transmogrify/say` | string | Speak the text |
+//! | `/transmogrify/sound` | int (0 = stop all, 1 = first sound) or name | Play or stop a sound |
+//! | `/transmogrify/music` | bool, or none to toggle | Play or pause the music |
 //!
 //! | Outgoing | Argument | When |
 //! | --- | --- | --- |
@@ -99,6 +101,11 @@ pub enum OscCommand {
     /// `None` toggles.
     UseVoice(Option<bool>),
     Say(String),
+    /// Plays or stops the n-th sound (from 1); 0 stops all of them.
+    Sound(usize),
+    SoundName(String),
+    /// `None` toggles.
+    Music(Option<bool>),
     /// VRChat's own mute state changed.
     GameMuted(bool),
 }
@@ -146,6 +153,13 @@ pub fn parse(message: &OscMessage, vrchat: bool) -> Option<OscCommand> {
             OscType::String(text) if !text.trim().is_empty() => Some(OscCommand::Say(text.clone())),
             _ => None,
         },
+        "/transmogrify/sound" => match first? {
+            OscType::Int(index) => Some(OscCommand::Sound((*index).max(0) as usize)),
+            OscType::Float(index) => Some(OscCommand::Sound(index.max(0.0) as usize)),
+            OscType::String(name) => Some(OscCommand::SoundName(name.clone())),
+            _ => None,
+        },
+        "/transmogrify/music" => Some(OscCommand::Music(first.and_then(as_bool))),
         "/avatar/parameters/MuteSelf" if vrchat => Some(OscCommand::GameMuted(as_bool(first?)?)),
         address if vrchat => {
             let parameter = address.strip_prefix("/avatar/parameters/")?;
@@ -352,6 +366,14 @@ mod tests {
         assert_eq!(
             p("/transmogrify/say", vec![OscType::String("  ".into())]),
             None
+        );
+        assert_eq!(
+            p("/transmogrify/sound", vec![OscType::Int(2)]),
+            Some(OscCommand::Sound(2))
+        );
+        assert_eq!(
+            p("/transmogrify/music", vec![OscType::Bool(false)]),
+            Some(OscCommand::Music(Some(false)))
         );
         assert_eq!(p("/something/else", vec![OscType::Int(1)]), None);
     }

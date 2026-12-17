@@ -595,7 +595,7 @@ fn tidy(text: &str) -> String {
 }
 
 /// A title, a slider and the current value.
-fn slider_row(title: &str, help: &str) -> (adw::ActionRow, gtk::Scale, gtk::Label) {
+pub fn slider_row(title: &str, help: &str) -> (adw::ActionRow, gtk::Scale, gtk::Label) {
     let scale = gtk::Scale::builder()
         .orientation(gtk::Orientation::Horizontal)
         .width_request(180)

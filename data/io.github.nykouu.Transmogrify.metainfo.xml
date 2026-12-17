@@ -20,6 +20,7 @@
       <li>Type text and have it spoken</li>
       <li>Clean up your microphone with noise suppression, a gate, a compressor and more</li>
       <li>Add your own CLAP, LV2 and VST plugins</li>
+      <li>Play sounds and looping music under your voice</li>
       <li>Switch voices from other programs through OSC</li>
     </ul>
   </description>

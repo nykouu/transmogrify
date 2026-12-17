@@ -29,6 +29,7 @@ use pw::spa::pod::Pod;
 use pw::stream::{StreamBox, StreamFlags, StreamState};
 
 use crate::chain::{Chain, ChainCommand, ChainConfig, ChainEvent, Levels, StageLevels};
+use crate::sounds::{self, Player, SoundCommand, SoundEvent};
 use crate::SAMPLE_RATE;
 
 const F32_SIZE: usize = std::mem::size_of::<f32>();
@@ -165,6 +166,8 @@ struct Shared {
     source: AtomicU8,
     /// Play synthesized speech on the user's own speakers too.
     monitoring: AtomicBool,
+    /// Play the soundboard on the user's own speakers too.
+    hear_sounds: AtomicBool,
     /// Ask the realtime thread to throw away queued synthesized speech.
     flush_voice: AtomicBool,
     /// Copy microphone audio into the recorder.
@@ -175,6 +178,8 @@ struct Shared {
     since_voice: AtomicU32,
     input_peak: AtomicU32,
     output_peak: AtomicU32,
+    /// Like `output_peak`, without the soundboard.
+    voice_peak: AtomicU32,
     input_state: AtomicU8,
     output_state: AtomicU8,
     dropped_samples: AtomicU64,
@@ -210,6 +215,7 @@ pub struct AudioEngine {
     pipeline_io: Mutex<Option<PipelineIo>>,
     recorder: Mutex<rtrb::Consumer<f32>>,
     preview: Mutex<rtrb::Producer<f32>>,
+    player: Player,
 }
 
 impl AudioEngine {
@@ -224,6 +230,9 @@ impl AudioEngine {
         let (voice_tx, voice_rx) = rtrb::RingBuffer::<f32>::new(VOICE_CAPACITY);
         let (record_tx, record_rx) = rtrb::RingBuffer::<f32>::new(RECORD_CAPACITY);
         let (preview_tx, preview_rx) = rtrb::RingBuffer::<f32>::new(PREVIEW_CAPACITY);
+
+        let (sounds_tx, sounds_rx) = rtrb::RingBuffer::<f32>::new(sounds::QUEUE);
+        let player = Player::start(sounds_tx)?;
 
         let (raw_tx, raw_rx) = rtrb::RingBuffer::<f32>::new(RAW_CAPACITY);
         let (real_tx, real_rx) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
@@ -262,6 +271,7 @@ impl AudioEngine {
                         real: real_rx,
                         voice: voice_rx,
                         preview: preview_rx,
+                        sounds: sounds_rx,
                     };
                     run_loop(config, shared, command_rx, ready_tx, rings)
                 })
@@ -288,6 +298,7 @@ impl AudioEngine {
                 })),
                 recorder: Mutex::new(record_rx),
                 preview: Mutex::new(preview_tx),
+                player,
             }),
             Ok(Err(err)) => {
                 let _ = thread.join();
@@ -364,6 +375,22 @@ impl AudioEngine {
         self.shared.monitoring.load(Ordering::Relaxed)
     }
 
+    /// Plays or changes sounds and background music, which are mixed into the
+    /// virtual microphone.
+    pub fn sound_command(&self, command: SoundCommand) {
+        self.player.command(command);
+    }
+
+    /// Next pending event of the soundboard, if any.
+    pub fn poll_sound_event(&self) -> Option<SoundEvent> {
+        self.player.poll_event()
+    }
+
+    /// Also plays the soundboard on the user's own speakers.
+    pub fn set_hear_sounds(&self, hear: bool) {
+        self.shared.hear_sounds.store(hear, Ordering::Relaxed);
+    }
+
     /// Plays audio (mono, [`SAMPLE_RATE`](crate::SAMPLE_RATE)) on the user's
     /// speakers only; the virtual microphone does not carry it.
     pub fn play_preview(&self, samples: &[f32]) {
@@ -428,6 +455,11 @@ impl AudioEngine {
     /// Loudest sample sent to the virtual microphone since the last call.
     pub fn take_output_peak(&self) -> f32 {
         take_peak(&self.shared.output_peak)
+    }
+
+    /// Like [`take_output_peak`](Self::take_output_peak), for the voice alone.
+    pub fn take_voice_peak(&self) -> f32 {
+        take_peak(&self.shared.voice_peak)
     }
 
     /// State of the microphone capture.
@@ -518,6 +550,7 @@ struct LoopRings {
     real: rtrb::Consumer<f32>,
     voice: rtrb::Consumer<f32>,
     preview: rtrb::Consumer<f32>,
+    sounds: rtrb::Consumer<f32>,
 }
 
 fn run_loop(
@@ -547,6 +580,7 @@ fn run_loop_inner(
         real: mut consumer,
         mut voice,
         mut preview,
+        sounds: mut sound_queue,
     } = rings;
     let (mut monitor_tx, mut monitor_rx) = rtrb::RingBuffer::<f32>::new(MONITOR_CAPACITY);
     pw::init();
@@ -666,6 +700,7 @@ fn run_loop_inner(
             let muted = shared.muted.load(Ordering::Relaxed);
             let use_voice = shared.source.load(Ordering::Relaxed) == OutputSource::Voice as u8;
             let monitoring = shared.monitoring.load(Ordering::Relaxed);
+            let hear_sounds = shared.hear_sounds.load(Ordering::Relaxed);
             if shared.flush_voice.swap(false, Ordering::Relaxed) {
                 let stale = voice.slots();
                 if let Ok(chunk) = voice.read_chunk(stale) {
@@ -673,6 +708,7 @@ fn run_loop_inner(
                 }
             }
             let mut peak = 0f32;
+            let mut voice_peak = 0f32;
             let mut since_voice = shared.since_voice.load(Ordering::Relaxed);
             let frames = if let Some(bytes) = data.data() {
                 let mut frames = bytes.len() / F32_SIZE;
@@ -684,28 +720,30 @@ fn run_loop_inner(
                     // stale plays later.
                     let real = consumer.pop().unwrap_or(0.0);
                     let synthetic = voice.pop().unwrap_or(0.0);
-                    if monitoring {
-                        // Also while muted, to adjust filters in private.
-                        let heard = if use_voice {
-                            synthetic
-                        } else {
-                            real + synthetic
-                        };
-                        let _ = monitor_tx.push(heard);
+                    let sound = sound_queue.pop().unwrap_or(0.0);
+                    // In passthrough the real voice is live; typed speech
+                    // is mixed in on top of it.
+                    let speech = if use_voice {
+                        synthetic
+                    } else {
+                        (real + synthetic).clamp(-1.0, 1.0)
+                    };
+                    if monitoring || hear_sounds {
+                        // Also while muted, to try things in private.
+                        let speech = if monitoring { speech } else { 0.0 };
+                        let sound = if hear_sounds { sound } else { 0.0 };
+                        let _ = monitor_tx.push(sounds::add(speech, sound));
                     }
                     since_voice = if synthetic.abs() > 0.001 {
                         0
                     } else {
                         since_voice.saturating_add(1)
                     };
-                    // In passthrough the real voice is live; typed speech
-                    // is mixed in on top of it.
                     let value = if muted {
                         0.0
-                    } else if use_voice {
-                        synthetic
                     } else {
-                        (real + synthetic).clamp(-1.0, 1.0)
+                        voice_peak = voice_peak.max(speech.abs());
+                        sounds::add(speech, sound)
                     };
                     peak = peak.max(value.abs());
                     out.copy_from_slice(&value.to_le_bytes());
@@ -729,6 +767,7 @@ fn run_loop_inner(
             }
 
             raise_peak(&shared.output_peak, peak);
+            raise_peak(&shared.voice_peak, voice_peak);
             shared.since_voice.store(since_voice, Ordering::Relaxed);
 
             let chunk = data.chunk_mut();

@@ -13,6 +13,7 @@ pub mod pipeline;
 pub mod presets;
 pub mod reference;
 pub mod settings;
+pub mod sounds;
 pub mod spoken;
 pub mod stt;
 pub mod tts;

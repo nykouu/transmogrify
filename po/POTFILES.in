@@ -6,6 +6,7 @@ crates/transmogrify/src/new_voice.rs
 crates/transmogrify/src/preferences.rs
 crates/transmogrify/src/presets_view.rs
 crates/transmogrify/src/processing_view.rs
+crates/transmogrify/src/sounds_view.rs
 crates/transmogrify/src/tour.rs
 crates/transmogrify/src/tray.rs
 crates/transmogrify/src/window.rs

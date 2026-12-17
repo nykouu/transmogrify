@@ -11,6 +11,7 @@ mod new_voice;
 mod preferences;
 mod presets_view;
 mod processing_view;
+mod sounds_view;
 mod tour;
 mod tray;
 mod window;
