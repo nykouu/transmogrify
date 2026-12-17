@@ -3,12 +3,16 @@
 //! This is the libadwaita front end. Everything that touches audio lives in
 //! `transmogrify-core`.
 
+mod add_filter;
+mod autostart;
 mod downloads;
 mod i18n;
 mod new_voice;
 mod preferences;
 mod presets_view;
+mod processing_view;
 mod tour;
+mod tray;
 mod window;
 
 use adw::prelude::*;
@@ -18,6 +22,9 @@ use transmogrify_core::APP_ID;
 use crate::i18n::tr;
 
 fn main() -> glib::ExitCode {
+    // Plugins run in copies of this program; those go no further than this.
+    transmogrify_plugins::run_if_requested();
+
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     i18n::init();
     glib::set_application_name(&tr("Transmogrify"));
@@ -46,7 +53,13 @@ fn main() -> glib::ExitCode {
     // running; launching it again brings the window back.
     app.connect_activate(|app| match app.active_window() {
         Some(window) => window.present(),
-        None => window::build(app).present(),
+        None => {
+            let (window, hidden) = window::build(app);
+            // Started at login: stay out of the way if the user wants that.
+            if !(hidden && started_at_login()) {
+                window.present();
+            }
+        }
     });
 
     // Opening a .voicepreset file (from a file manager or the command
@@ -64,7 +77,14 @@ fn main() -> glib::ExitCode {
         }
     });
 
-    app.run()
+    let args: Vec<String> = std::env::args()
+        .filter(|arg| arg != autostart::BACKGROUND_ARGUMENT)
+        .collect();
+    app.run_with_args(&args)
+}
+
+fn started_at_login() -> bool {
+    std::env::args().any(|arg| arg == autostart::BACKGROUND_ARGUMENT)
 }
 
 fn show_about(app: &adw::Application) {

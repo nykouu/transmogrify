@@ -5,6 +5,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use transmogrify_core::audio::list_inputs;
 
+use crate::autostart;
 use crate::i18n::tr;
 use crate::window::State;
 
@@ -18,14 +19,13 @@ pub fn present(state: &Rc<State>) {
     let microphone = microphone_row(state);
     let input_group = adw::PreferencesGroup::builder().title(tr("Input")).build();
     input_group.add(&microphone);
+    input_group.add(&pause_row(state));
     page.add(&input_group);
 
     // ── Performance ───────────────────────────────────────────────────────
     let light = adw::SwitchRow::builder()
         .title(tr("Light Mode"))
-        .subtitle(tr(
-            "Faster, slightly rougher speech from the built-in voices",
-        ))
+        .subtitle(tr("Faster, but rougher speech"))
         .active(state.settings.borrow().light_mode)
         .build();
     light.connect_active_notify({
@@ -56,9 +56,100 @@ pub fn present(state: &Rc<State>) {
     failure_group.add(&fallback);
     page.add(&failure_group);
 
+    dialog.add(&general_page(state));
     dialog.add(&page);
     dialog.add(&osc_page(state));
     dialog.present(Some(&state.widgets.window));
+}
+
+/// Starting at login and the tray icon.
+fn general_page(state: &Rc<State>) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .title(tr("General"))
+        .icon_name("preferences-system-symbolic")
+        .build();
+
+    let login = adw::SwitchRow::builder()
+        .title(tr("Start at Login"))
+        .subtitle(tr("Your microphone is ready as soon as the computer is"))
+        .active(autostart::is_enabled())
+        .build();
+    let hidden = adw::SwitchRow::builder()
+        .title(tr("Start in the Background"))
+        .subtitle(tr("Keeps the window closed at login"))
+        .active(state.settings.borrow().start_hidden)
+        .sensitive(login.is_active())
+        .build();
+    let tray = adw::SwitchRow::builder()
+        .title(tr("Show Tray Icon"))
+        .subtitle(tr("Open the window, mute and switch voices from the tray"))
+        .active(state.settings.borrow().tray)
+        .build();
+
+    login.connect_active_notify({
+        let (state, hidden, tray) = (state.clone(), hidden.clone(), tray.clone());
+        move |row| {
+            let on = row.is_active();
+            if let Err(err) = autostart::set_enabled(on) {
+                log::warn!("could not change starting at login: {err}");
+                state.toast(&tr("This could not be changed"));
+            }
+            hidden.set_sensitive(on);
+            // Without an icon, an app without a window is hard to find.
+            if on && hidden.is_active() {
+                tray.set_active(true);
+            }
+        }
+    });
+    hidden.connect_active_notify({
+        let state = state.clone();
+        move |row| {
+            state.settings.borrow_mut().start_hidden = row.is_active();
+            state.settings.borrow().save();
+        }
+    });
+    tray.connect_active_notify({
+        let state = state.clone();
+        move |row| {
+            state.settings.borrow_mut().tray = row.is_active();
+            state.settings.borrow().save();
+            crate::window::apply_tray(&state);
+        }
+    });
+
+    let startup = adw::PreferencesGroup::builder()
+        .title(tr("Startup"))
+        .build();
+    startup.add(&login);
+    startup.add(&hidden);
+    let icon = adw::PreferencesGroup::builder().title(tr("Tray")).build();
+    icon.add(&tray);
+    page.add(&startup);
+    page.add(&icon);
+    page
+}
+
+/// The silence that ends a phrase.
+fn pause_row(state: &Rc<State>) -> adw::SpinRow {
+    let row = adw::SpinRow::with_range(0.3, 1.5, 0.1);
+    row.set_digits(1);
+    row.set_title(&tr("Pause Before Speaking"));
+    row.set_subtitle(&tr(
+        "Seconds of silence that end a sentence. Longer keeps sentences whole, shorter answers sooner",
+    ));
+    row.set_value(f64::from(state.settings.borrow().pause));
+    row.connect_value_notify({
+        let state = state.clone();
+        move |row| {
+            let pause = row.value() as f32;
+            state.settings.borrow_mut().pause = pause;
+            state.settings.borrow().save();
+            if let Some(pipeline) = state.pipeline.borrow().as_ref() {
+                pipeline.set_pause(pause);
+            }
+        }
+    });
+    row
 }
 
 /// A row for choosing the microphone; changing it reconnects the audio.

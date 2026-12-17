@@ -1,136 +1,449 @@
-//! Streaming speech recognition.
+//! Speech recognition.
 //!
-//! The recognizer is fed microphone audio in small chunks and reports its
-//! current hypothesis for the utterance in progress. When it hears a pause
-//! it marks the hypothesis as final and starts a new utterance.
+//! The microphone is listened to continuously by a small voice activity
+//! detector. Once the speaker pauses, the whole phrase is recognized in one
+//! go. That answers a little later than word-by-word recognition but is far
+//! more accurate, because the model hears every word with the ones around
+//! it, and it returns punctuation, which the voices need to sound natural.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
-use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig, OnlineStream};
+use anyhow::{anyhow, Context as _, Result};
+use sherpa_onnx::{
+    LinearResampler, OfflineRecognizer, OfflineRecognizerConfig, VadModelConfig,
+    VoiceActivityDetector,
+};
 
-use crate::models::{find_onnx, required};
+use crate::models::{find_onnx, required, STT_MODEL, VAD_MODEL, VERBATIM_MODEL};
+use crate::numbers;
 
-/// Silence after speech that ends an utterance. Shorter means the voice
-/// answers sooner but splits sentences at short pauses.
-const END_SILENCE_SECS: f32 = 0.35;
+/// Sample rate the speech models work at.
+pub const STT_RATE: u32 = 16_000;
+/// Silence put around a phrase before it is recognized (1 s).
+const PADDING: usize = STT_RATE as usize;
+/// Samples the detector looks at in one step (32 ms).
+const WINDOW: usize = 512;
+const WINDOW_SECS: f32 = WINDOW as f32 / STT_RATE as f32;
+/// The detector reports the end of speech this much late.
+const VAD_LAG_SECS: f32 = 0.1;
+/// Audio kept from before speech was detected, so first syllables survive.
+const PRE_ROLL: usize = STT_RATE as usize * 2 / 5;
+/// Shorter bursts are coughs, clicks and bumps, not words.
+const MIN_SPEECH_SECS: f32 = 0.2;
+/// Recognition starts after this much silence, ahead of the end of the
+/// pause, so its result is ready in time.
+const EAGER_SECS: f32 = 0.25;
+/// From this length on, a short pause ends the phrase…
+const LONG_PHRASE_SECS: f32 = 8.0;
+const SHORT_PAUSE_SECS: f32 = 0.22;
+/// …and at this length it is cut at its quietest recent spot.
+const MAX_PHRASE_SECS: f32 = 15.0;
 
-/// The recognizer's current view of the utterance in progress.
+/// Default silence after speech that ends a phrase.
+pub const DEFAULT_PAUSE_SECS: f32 = 0.6;
+
+/// What was heard.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hypothesis {
-    /// Text recognized so far in this utterance.
+    /// The phrase so far; empty while nothing was recognized yet.
     pub text: String,
-    /// True when a pause ended the utterance; the next hypothesis starts
-    /// from empty.
+    /// True when the phrase is complete.
     pub is_final: bool,
-    /// How long ago (in audio time) the last recognized word was spoken.
+    /// How long ago (in audio time) the last word was spoken.
     pub seconds_since_last_word: f32,
 }
 
 /// A speech recognition engine that works on a live stream.
 pub trait SpeechToText: Send {
-    /// Feeds mono audio. Returns a hypothesis when the text changed or the
-    /// utterance ended.
-    fn accept(&mut self, sample_rate: u32, samples: &[f32]) -> Option<Hypothesis>;
+    /// Feeds mono audio and returns what changed, oldest first.
+    fn accept(&mut self, sample_rate: u32, samples: &[f32]) -> Vec<Hypothesis>;
+    /// Sets the silence after speech that ends a phrase.
+    fn set_pause(&mut self, seconds: f32);
 }
 
-/// Streaming transducer models (Zipformer and friends) run by sherpa-onnx.
-pub struct SherpaStreaming {
-    recognizer: OnlineRecognizer,
-    stream: OnlineStream,
-    last_text: String,
-    /// Seconds of audio fed since the current utterance started.
-    fed_secs: f64,
+/// Turns recorded speech into punctuated text (NVIDIA Parakeet TDT).
+pub struct Transcriber {
+    recognizer: OfflineRecognizer,
+    /// A small second recognizer that writes numbers as words. Only asked
+    /// when a phrase has digits in it, or when the main one heard nothing.
+    verbatim: Option<OfflineRecognizer>,
 }
 
-impl SherpaStreaming {
-    /// Loads a streaming transducer model from `model_dir` (a folder with
-    /// `encoder*.onnx`, `decoder*.onnx`, `joiner*.onnx` and `tokens.txt`).
-    pub fn load(model_dir: &Path, threads: i32) -> Result<Self> {
-        let mut config = OnlineRecognizerConfig::default();
-        config.model_config.transducer.encoder = Some(find_onnx(model_dir, "encoder", true)?);
-        config.model_config.transducer.decoder = Some(find_onnx(model_dir, "decoder", false)?);
-        config.model_config.transducer.joiner = Some(find_onnx(model_dir, "joiner", true)?);
-        config.model_config.tokens = Some(required(model_dir, "tokens.txt")?);
-        config.model_config.num_threads = threads;
+impl Transcriber {
+    pub fn load(models_root: &Path, threads: i32) -> Result<Self> {
+        let dir = models_root.join(STT_MODEL);
+        let mut config = OfflineRecognizerConfig::default();
+        let model = &mut config.model_config;
+        model.transducer.encoder = Some(find_onnx(&dir, "encoder", true)?);
+        model.transducer.decoder = Some(find_onnx(&dir, "decoder", true)?);
+        model.transducer.joiner = Some(find_onnx(&dir, "joiner", true)?);
+        model.tokens = Some(required(&dir, "tokens.txt")?);
+        model.model_type = Some("nemo_transducer".into());
+        model.num_threads = threads;
         config.decoding_method = Some("greedy_search".into());
-        config.enable_endpoint = true;
-        // Rule 1: silence with no speech at all. Rule 2: silence after
-        // speech. Rule 3: maximum utterance length.
-        config.rule1_min_trailing_silence = 2.4;
-        config.rule2_min_trailing_silence = END_SILENCE_SECS;
-        config.rule3_min_utterance_length = 20.0;
-
-        let recognizer = OnlineRecognizer::create(&config)
-            .ok_or_else(|| anyhow!("could not load the speech model in {}", model_dir.display()))?;
-        let stream = recognizer.create_stream();
+        let recognizer = OfflineRecognizer::create(&config)
+            .ok_or_else(|| anyhow!("could not load the speech model in {}", dir.display()))?;
+        let verbatim = load_verbatim(models_root, threads)
+            .inspect_err(|err| log::warn!("numbers may be read differently: {err:#}"))
+            .ok();
         Ok(Self {
             recognizer,
-            stream,
-            last_text: String::new(),
-            fed_secs: 0.0,
+            verbatim,
         })
     }
-}
 
-impl SpeechToText for SherpaStreaming {
-    fn accept(&mut self, sample_rate: u32, samples: &[f32]) -> Option<Hypothesis> {
-        if samples.is_empty() || sample_rate == 0 {
-            return None;
+    /// `samples` are mono at [`STT_RATE`].
+    ///
+    /// The model loses words, sometimes all of them, when speech starts or
+    /// ends right at the edge, so the phrase is surrounded with silence.
+    pub fn transcribe(&self, samples: &[f32]) -> String {
+        let mut text = run(&self.recognizer, samples, PADDING);
+        let suspicious = samples.len() > STT_RATE as usize / 2;
+        if text.is_empty() && suspicious {
+            // Nothing at all from half a second of voice: try again.
+            text = run(&self.recognizer, samples, PADDING / 2);
         }
-        self.stream.accept_waveform(sample_rate as i32, samples);
-        self.fed_secs += samples.len() as f64 / f64::from(sample_rate);
-        while self.recognizer.is_ready(&self.stream) {
-            self.recognizer.decode(&self.stream);
+        let Some(verbatim) = &self.verbatim else {
+            return text;
+        };
+        if text.is_empty() && suspicious {
+            let words = run(verbatim, samples, PADDING / 2);
+            // Noise can turn into a stray word, hardly into several.
+            return if words.contains(' ') { words } else { text };
         }
-
-        let result = self.recognizer.get_result(&self.stream);
-        let text = result
-            .as_ref()
-            .map(|r| normalize(&r.text))
-            .unwrap_or_default();
-        let last_word_at = result
-            .as_ref()
-            .and_then(|r| r.timestamps.as_ref())
-            .and_then(|t| t.last().copied());
-        let is_final = self.recognizer.is_endpoint(&self.stream);
-
-        let hypothesis =
-            (is_final && !text.is_empty() || text != self.last_text).then(|| Hypothesis {
-                text: text.clone(),
-                is_final,
-                seconds_since_last_word: last_word_at
-                    .map(|at| (self.fed_secs as f32 - at).max(0.0))
-                    .unwrap_or(0.0),
-            });
-
-        if is_final {
-            self.recognizer.reset(&self.stream);
-            self.last_text.clear();
-            self.fed_secs = 0.0;
-        } else {
-            self.last_text = text;
+        if text.contains(|c: char| c.is_ascii_digit()) {
+            let words = run(verbatim, samples, PADDING / 2);
+            return numbers::as_said(&text, &words);
         }
-        hypothesis
+        text
     }
 }
 
-/// Models differ in letter case; present everything in lower case with
-/// single spaces. (Punctuation and capitalization are a later step.)
-fn normalize(text: &str) -> String {
-    text.split_whitespace()
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>()
-        .join(" ")
+fn load_verbatim(models_root: &Path, threads: i32) -> Result<OfflineRecognizer> {
+    let dir = models_root.join(VERBATIM_MODEL);
+    let mut config = OfflineRecognizerConfig::default();
+    config.model_config.nemo_ctc.model = Some(required(&dir, "model.int8.onnx")?);
+    config.model_config.tokens = Some(required(&dir, "tokens.txt")?);
+    config.model_config.num_threads = threads;
+    config.decoding_method = Some("greedy_search".into());
+    OfflineRecognizer::create(&config).ok_or_else(|| anyhow!("could not load {}", dir.display()))
+}
+
+fn run(recognizer: &OfflineRecognizer, samples: &[f32], padding: usize) -> String {
+    if samples.is_empty() {
+        return String::new();
+    }
+    // A single invalid sample would abort the whole process inside the
+    // recognizer.
+    let silence = || std::iter::repeat_n(0.0, padding);
+    let valid = samples.iter().map(|s| {
+        if s.is_finite() {
+            s.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    });
+    let samples: Vec<f32> = silence().chain(valid).chain(silence()).collect();
+    let stream = recognizer.create_stream();
+    stream.accept_waveform(STT_RATE as i32, &samples);
+    recognizer.decode(&stream);
+    let text = stream.get_result().map(|r| r.text).unwrap_or_default();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Noise sometimes yields a lone full stop.
+    if text.chars().any(char::is_alphanumeric) {
+        text
+    } else {
+        String::new()
+    }
+}
+
+/// Creates the voice activity detector.
+pub(crate) fn load_vad(models_root: &Path, min_silence: f32) -> Result<VoiceActivityDetector> {
+    let mut config = VadModelConfig::default();
+    config.silero_vad.model = Some(required(models_root, VAD_MODEL)?);
+    config.silero_vad.threshold = 0.5;
+    config.silero_vad.min_silence_duration = min_silence;
+    config.silero_vad.min_speech_duration = 0.1;
+    config.silero_vad.window_size = WINDOW as i32;
+    // Phrase length is limited by `Endpointer`, not here.
+    config.silero_vad.max_speech_duration = 3600.0;
+    config.sample_rate = STT_RATE as i32;
+    config.num_threads = 1;
+    config.provider = Some("cpu".into());
+    VoiceActivityDetector::create(&config, 60.0)
+        .ok_or_else(|| anyhow!("could not load the voice detector"))
+}
+
+/// What to do after one more window of audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Nothing is being said.
+    Quiet,
+    Started,
+    Speaking,
+    /// A pause began; the phrase may be over.
+    Pausing,
+    /// The phrase is over.
+    Ended,
+    /// It was too short to be a word.
+    Discard,
+    /// The phrase is too long and must be cut now.
+    TooLong,
+}
+
+/// Decides where phrases start and end.
+struct Endpointer {
+    pause: f32,
+    speaking: bool,
+    /// Seconds in the current phrase: total, voiced, and silent at its end.
+    length: f32,
+    voiced: f32,
+    silence: f32,
+}
+
+impl Endpointer {
+    fn new() -> Self {
+        Self {
+            pause: DEFAULT_PAUSE_SECS,
+            speaking: false,
+            length: 0.0,
+            voiced: 0.0,
+            silence: 0.0,
+        }
+    }
+
+    fn step(&mut self, voice: bool) -> Step {
+        if !self.speaking {
+            if !voice {
+                return Step::Quiet;
+            }
+            self.speaking = true;
+            self.length = WINDOW_SECS;
+            self.voiced = WINDOW_SECS;
+            self.silence = 0.0;
+            return Step::Started;
+        }
+        self.length += WINDOW_SECS;
+        if voice {
+            self.voiced += WINDOW_SECS;
+            self.silence = 0.0;
+            if self.length >= MAX_PHRASE_SECS {
+                return Step::TooLong;
+            }
+            return Step::Speaking;
+        }
+        let before = self.silence;
+        self.silence = if before == 0.0 { VAD_LAG_SECS } else { before } + WINDOW_SECS;
+        let pause = if self.length >= LONG_PHRASE_SECS {
+            SHORT_PAUSE_SECS.min(self.pause)
+        } else {
+            self.pause
+        };
+        if self.silence >= pause {
+            self.speaking = false;
+            if self.voiced < MIN_SPEECH_SECS {
+                Step::Discard
+            } else {
+                Step::Ended
+            }
+        } else if before < EAGER_SECS
+            && self.silence >= EAGER_SECS
+            && self.voiced >= MIN_SPEECH_SECS
+        {
+            Step::Pausing
+        } else {
+            Step::Speaking
+        }
+    }
+
+    /// The phrase was cut; `seconds` of it carry over into the next one.
+    fn carry_over(&mut self, seconds: f32) {
+        self.length = seconds;
+        self.voiced = seconds;
+    }
+}
+
+/// Listens to a live stream and recognizes it phrase by phrase.
+pub struct PhraseListener {
+    transcriber: Arc<Transcriber>,
+    vad: VoiceActivityDetector,
+    /// Converts from the given input rate.
+    resampler: Option<(u32, LinearResampler)>,
+    /// Audio at [`STT_RATE`] that does not fill a window yet.
+    incoming: Vec<f32>,
+    endpointer: Endpointer,
+    /// The phrase in progress, or the most recent audio between phrases.
+    phrase: Vec<f32>,
+    /// Text recognized early, while waiting for the pause to end.
+    eager: Option<String>,
+}
+
+impl PhraseListener {
+    pub fn load(models_root: &Path, transcriber: Arc<Transcriber>) -> Result<Self> {
+        Ok(Self {
+            transcriber,
+            vad: load_vad(models_root, VAD_LAG_SECS).context("speech recognition")?,
+            resampler: None,
+            incoming: Vec::new(),
+            endpointer: Endpointer::new(),
+            phrase: Vec::new(),
+            eager: None,
+        })
+    }
+
+    fn resample(&mut self, sample_rate: u32, samples: &[f32]) {
+        // The resampler returns garbage for an empty chunk.
+        if samples.is_empty() {
+            return;
+        }
+        if sample_rate == STT_RATE {
+            self.incoming.extend_from_slice(samples);
+            return;
+        }
+        if self.resampler.as_ref().map(|(rate, _)| *rate) != Some(sample_rate) {
+            self.resampler = LinearResampler::create(sample_rate as i32, STT_RATE as i32)
+                .map(|resampler| (sample_rate, resampler));
+        }
+        if let Some((_, resampler)) = &self.resampler {
+            self.incoming.extend(resampler.resample(samples, false));
+        }
+    }
+}
+
+impl SpeechToText for PhraseListener {
+    fn accept(&mut self, sample_rate: u32, samples: &[f32]) -> Vec<Hypothesis> {
+        if sample_rate == 0 {
+            return Vec::new();
+        }
+        self.resample(sample_rate, samples);
+        let incoming = std::mem::take(&mut self.incoming);
+        let mut heard = Vec::new();
+        let mut windows = incoming.chunks_exact(WINDOW);
+        for (index, window) in windows.by_ref().enumerate() {
+            self.vad.accept_waveform(window);
+            let voice = self.vad.detected();
+            // Only the live state is used, not the detector's own segments.
+            self.vad.clear();
+            self.phrase.extend_from_slice(window);
+
+            let step = self.endpointer.step(voice);
+            let (text, is_final) = match step {
+                Step::Quiet => {
+                    let extra = self.phrase.len().saturating_sub(PRE_ROLL);
+                    self.phrase.drain(..extra);
+                    continue;
+                }
+                Step::Started => (String::new(), false),
+                Step::Speaking => {
+                    if voice {
+                        self.eager = None;
+                    }
+                    continue;
+                }
+                Step::Pausing => {
+                    let text = self.transcriber.transcribe(&self.phrase);
+                    self.eager = Some(text.clone());
+                    (text, false)
+                }
+                Step::Ended => {
+                    let text = match self.eager.take() {
+                        Some(text) => text,
+                        None => self.transcriber.transcribe(&self.phrase),
+                    };
+                    self.phrase.clear();
+                    (text, true)
+                }
+                Step::Discard => {
+                    self.eager = None;
+                    self.phrase.clear();
+                    (String::new(), true)
+                }
+                Step::TooLong => {
+                    self.eager = None;
+                    let rest = self.phrase.split_off(quietest_cut(&self.phrase));
+                    let text = self.transcriber.transcribe(&self.phrase);
+                    self.endpointer
+                        .carry_over(rest.len() as f32 / STT_RATE as f32);
+                    self.phrase = rest;
+                    (text, true)
+                }
+            };
+            let waiting = incoming.len() - (index + 1) * WINDOW;
+            heard.push(Hypothesis {
+                text,
+                is_final,
+                seconds_since_last_word: self.endpointer.silence + waiting as f32 / STT_RATE as f32,
+            });
+        }
+        self.incoming = windows.remainder().to_vec();
+        heard
+    }
+
+    fn set_pause(&mut self, seconds: f32) {
+        self.endpointer.pause = seconds.clamp(0.2, 2.0);
+    }
+}
+
+/// The middle of the quietest 100 ms in the last three seconds: the most
+/// likely gap between two words.
+pub(crate) fn quietest_cut(samples: &[f32]) -> usize {
+    const SPAN: usize = STT_RATE as usize / 10;
+    let from = samples.len().saturating_sub(STT_RATE as usize * 3);
+    samples[from..]
+        .chunks_exact(SPAN)
+        .map(|chunk| chunk.iter().map(|s| s * s).sum::<f32>())
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(samples.len(), |(index, _)| from + index * SPAN + SPAN / 2)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Feeds `seconds` of voice or silence; returns the steps other than
+    /// `Quiet` and `Speaking`.
+    fn feed(e: &mut Endpointer, voice: bool, seconds: f32) -> Vec<Step> {
+        (0..(seconds / WINDOW_SECS).round() as usize)
+            .map(|_| e.step(voice))
+            .filter(|s| !matches!(s, Step::Quiet | Step::Speaking))
+            .collect()
+    }
+
     #[test]
-    fn normalize_lowercases_and_collapses_spaces() {
-        assert_eq!(normalize("  HELLO   World "), "hello world");
-        assert_eq!(normalize(""), "");
+    fn a_pause_ends_the_phrase() {
+        let mut e = Endpointer::new();
+        assert_eq!(feed(&mut e, false, 1.0), []);
+        assert_eq!(feed(&mut e, true, 1.0), [Step::Started]);
+        // A short hesitation does not.
+        assert_eq!(feed(&mut e, false, 0.3), [Step::Pausing]);
+        assert_eq!(feed(&mut e, true, 1.0), []);
+        assert_eq!(feed(&mut e, false, 1.0), [Step::Pausing, Step::Ended]);
+        assert_eq!(feed(&mut e, true, 0.5), [Step::Started]);
+    }
+
+    #[test]
+    fn clicks_are_discarded() {
+        let mut e = Endpointer::new();
+        assert_eq!(feed(&mut e, true, 0.1), [Step::Started]);
+        assert_eq!(feed(&mut e, false, 1.0), [Step::Discard]);
+    }
+
+    #[test]
+    fn long_phrases_end_at_short_pauses_and_are_never_endless() {
+        let mut e = Endpointer::new();
+        feed(&mut e, true, 9.0);
+        assert_eq!(feed(&mut e, false, 0.3), [Step::Ended]);
+        let steps = feed(&mut e, true, 16.0);
+        assert_eq!(steps[..2], [Step::Started, Step::TooLong]);
+    }
+
+    #[test]
+    fn the_cut_lands_in_the_gap() {
+        let mut samples = vec![0.5; STT_RATE as usize * 5];
+        samples[60_800..64_000].fill(0.0);
+        let cut = quietest_cut(&samples);
+        assert!((60_800..64_000).contains(&cut), "{cut}");
     }
 }

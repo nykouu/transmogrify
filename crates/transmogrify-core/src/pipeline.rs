@@ -9,14 +9,15 @@
 //!             [speak thread: voice backend, resampling] ──▶ voice queue
 //! ```
 //!
-//! A phrase is committed (sent to be spoken) when the speaker pauses, or
-//! earlier when enough words have piled up, so long sentences start coming
-//! out before they are finished.
+//! A phrase is spoken once the speaker pauses, so recognition and the voice
+//! both get whole sentences to work with. Long answers are synthesized
+//! sentence by sentence, so the first one starts without waiting for the
+//! rest.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -24,50 +25,13 @@ use anyhow::{bail, Context as _, Result};
 use sherpa_onnx::LinearResampler;
 
 use crate::audio::PipelineIo;
-use crate::models::DEFAULT_STT_MODEL;
-use crate::stt::{Hypothesis, SherpaStreaming, SpeechToText};
-use crate::tts::{SherpaVoice, VoiceBackend, VoiceModel, VoiceParams};
+use crate::models::{stt_installed, voice_installed};
+use crate::reference;
+use crate::stt::{PhraseListener, SpeechToText, Transcriber, DEFAULT_PAUSE_SECS};
+use crate::tts::{
+    default_reference, ReferenceClip, SherpaVoice, VoiceBackend, VoiceModel, VoiceParams,
+};
 use crate::SAMPLE_RATE;
-
-/// Commit early once this many words are waiting…
-const MAX_PENDING_WORDS: usize = 8;
-/// …but keep the newest words back, since the recognizer may still revise
-/// them.
-const HOLD_BACK_WORDS: usize = 2;
-
-/// Decides which words of the running hypothesis are ready to be spoken.
-#[derive(Debug, Default)]
-pub struct Committer {
-    /// Words of the current utterance that were already committed.
-    committed: usize,
-}
-
-impl Committer {
-    /// Takes the latest hypothesis and returns a phrase to speak, if any.
-    pub fn update(&mut self, hypothesis: &Hypothesis) -> Option<String> {
-        let words: Vec<&str> = hypothesis.text.split_whitespace().collect();
-        // The recognizer may shorten its hypothesis; never index past it.
-        let start = self.committed.min(words.len());
-
-        let end = if hypothesis.is_final {
-            self.committed = 0;
-            words.len()
-        } else if words.len() - start >= MAX_PENDING_WORDS {
-            self.committed = words.len() - HOLD_BACK_WORDS;
-            self.committed
-        } else {
-            return None;
-        };
-
-        let phrase = words[start..end].join(" ");
-        (!phrase.is_empty()).then_some(phrase)
-    }
-
-    /// Words of `text` that have not been committed yet.
-    pub fn pending<'a>(&self, text: &'a str) -> impl Iterator<Item = &'a str> {
-        text.split_whitespace().skip(self.committed)
-    }
-}
 
 /// Which voice model to use, and how.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,8 +49,11 @@ pub enum PipelineEvent {
     VoiceReady,
     /// The selected voice could not be loaded or used.
     VoiceFailed(String),
-    /// The utterance in progress changed (words not yet committed).
+    /// The phrase in progress changed. Empty while words are still being
+    /// recognized.
     Partial(String),
+    /// The speaker started (true) or finished (false) a phrase.
+    Hearing(bool),
     /// A phrase was sent to be spoken.
     Committed(String),
     /// A phrase started playing.
@@ -109,9 +76,6 @@ enum Job {
     /// Speak on the virtual microphone.
     Speak {
         text: String,
-        /// The speaker paused after this phrase (as opposed to an early
-        /// commit in the middle of a sentence).
-        pause_after: bool,
         /// When the words were said (or typed).
         heard_at: Instant,
         /// Typed text is spoken even while the real voice is selected.
@@ -127,6 +91,7 @@ enum Job {
 pub struct Pipeline {
     stop: Arc<AtomicBool>,
     speaking: Arc<AtomicBool>,
+    pause_ms: Arc<AtomicU32>,
     threads: Vec<JoinHandle<()>>,
     events: mpsc::Receiver<PipelineEvent>,
     jobs: mpsc::Sender<Job>,
@@ -138,30 +103,39 @@ impl Pipeline {
     /// threads, so this returns immediately; wait for
     /// [`PipelineEvent::Ready`] and [`PipelineEvent::VoiceReady`].
     pub fn start(io: PipelineIo, models_root: &Path, voice: VoiceSelection) -> Result<Self> {
-        let stt_dir = models_root.join(DEFAULT_STT_MODEL);
-        if !stt_dir.is_dir() {
-            bail!("speech model not found: {}", stt_dir.display());
+        if !stt_installed(models_root) {
+            bail!("speech models not found in {}", models_root.display());
         }
 
         let stop = Arc::new(AtomicBool::new(false));
         let speaking = Arc::new(AtomicBool::new(false));
+        let pause_ms = Arc::new(AtomicU32::new((DEFAULT_PAUSE_SECS * 1000.0) as u32));
+        let recognizer = Arc::new(SharedTranscriber {
+            models_root: models_root.to_path_buf(),
+            threads: worker_threads(),
+            loaded: OnceLock::new(),
+        });
         let (events_tx, events) = mpsc::channel();
         let (jobs, jobs_rx) = mpsc::channel::<Job>();
         let PipelineIo {
             mic,
             voice: voice_out,
         } = io;
-        let threads = worker_threads();
 
         let listen = {
             let stop = stop.clone();
             let events = events_tx.clone();
             let jobs = jobs.clone();
+            let recognizer = recognizer.clone();
+            let pause_ms = pause_ms.clone();
+            let root = models_root.to_path_buf();
             std::thread::Builder::new()
                 .name("transmogrify-listen".into())
                 .spawn(move || {
-                    let result = SherpaStreaming::load(&stt_dir, threads)
-                        .and_then(|stt| listen_loop(stt, mic, &stop, &events, &jobs));
+                    let result = recognizer
+                        .get()
+                        .and_then(|transcriber| PhraseListener::load(&root, transcriber))
+                        .and_then(|stt| listen_loop(stt, mic, &stop, &pause_ms, &events, &jobs));
                     if let Err(err) = result {
                         let _ = events.send(PipelineEvent::Failed(format!("{err:#}")));
                     }
@@ -172,8 +146,10 @@ impl Pipeline {
         let speak = {
             let mut speaker = Speaker {
                 models_root: models_root.to_path_buf(),
-                threads,
+                threads: voice_threads(),
                 backends: HashMap::new(),
+                recognizer,
+                references: Vec::new(),
                 selection: voice,
                 out: voice_out,
                 stop: stop.clone(),
@@ -189,6 +165,7 @@ impl Pipeline {
         Ok(Self {
             stop,
             speaking,
+            pause_ms,
             threads: vec![listen, speak],
             events,
             jobs,
@@ -199,6 +176,12 @@ impl Pipeline {
     /// is still transcribed but not spoken (the real voice is in use).
     pub fn set_speaking(&self, speaking: bool) {
         self.speaking.store(speaking, Ordering::Relaxed);
+    }
+
+    /// Sets how long a silence ends a phrase.
+    pub fn set_pause(&self, seconds: f32) {
+        self.pause_ms
+            .store((seconds * 1000.0) as u32, Ordering::Relaxed);
     }
 
     /// Switches to another voice. [`PipelineEvent::VoiceReady`] or
@@ -213,7 +196,6 @@ impl Pipeline {
         if !text.is_empty() {
             let _ = self.jobs.send(Job::Speak {
                 text: text.to_string(),
-                pause_after: true,
                 heard_at: Instant::now(),
                 typed: true,
             });
@@ -244,6 +226,13 @@ impl Drop for Pipeline {
     }
 }
 
+/// Threads for the voice: it runs in short bursts while someone waits for
+/// it, so it may use more.
+fn voice_threads() -> i32 {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    (cores / 2).clamp(1, 8) as i32
+}
+
 /// Threads per model: half the cores, between 1 and 4, leaving room for a
 /// game.
 fn worker_threads() -> i32 {
@@ -251,17 +240,40 @@ fn worker_threads() -> i32 {
     (cores / 2).clamp(1, 4) as i32
 }
 
+/// The recognizer, loaded once and used by both workers: for the microphone
+/// and for writing down what voice samples say.
+struct SharedTranscriber {
+    models_root: PathBuf,
+    threads: i32,
+    loaded: OnceLock<Result<Arc<Transcriber>, String>>,
+}
+
+impl SharedTranscriber {
+    /// Waits for the other worker if it is already loading.
+    fn get(&self) -> Result<Arc<Transcriber>> {
+        self.loaded
+            .get_or_init(|| {
+                Transcriber::load(&self.models_root, self.threads)
+                    .map(Arc::new)
+                    .map_err(|err| format!("{err:#}"))
+            })
+            .clone()
+            .map_err(anyhow::Error::msg)
+    }
+}
+
 fn listen_loop(
     mut stt: impl SpeechToText,
     mut mic: rtrb::Consumer<f32>,
     stop: &AtomicBool,
+    pause_ms: &AtomicU32,
     events: &mpsc::Sender<PipelineEvent>,
     jobs: &mpsc::Sender<Job>,
 ) -> Result<()> {
     // Feed the recognizer 20 ms at a time.
     const CHUNK: usize = SAMPLE_RATE as usize / 50;
-    let mut committer = Committer::default();
     let mut buffer = Vec::with_capacity(CHUNK * 8);
+    let mut hearing = false;
     let _ = events.send(PipelineEvent::Ready);
 
     while !stop.load(Ordering::Relaxed) {
@@ -275,46 +287,74 @@ fn listen_loop(
             buffer.extend(chunk);
         }
 
-        let Some(hypothesis) = stt.accept(SAMPLE_RATE, &buffer) else {
-            continue;
-        };
-        if let Some(text) = committer.update(&hypothesis) {
+        stt.set_pause(pause_ms.load(Ordering::Relaxed) as f32 / 1000.0);
+        for hypothesis in stt.accept(SAMPLE_RATE, &buffer) {
+            if hearing == hypothesis.is_final {
+                hearing = !hypothesis.is_final;
+                let _ = events.send(PipelineEvent::Hearing(hearing));
+            }
+            if !hypothesis.is_final {
+                let _ = events.send(PipelineEvent::Partial(hypothesis.text));
+                continue;
+            }
+            let _ = events.send(PipelineEvent::Partial(String::new()));
+            if hypothesis.text.is_empty() {
+                continue;
+            }
+            // Audio that arrived while recognizing is part of the delay.
+            let behind =
+                hypothesis.seconds_since_last_word + mic.slots() as f32 / SAMPLE_RATE as f32;
             let heard_at = Instant::now()
-                .checked_sub(Duration::from_secs_f32(hypothesis.seconds_since_last_word))
+                .checked_sub(Duration::from_secs_f32(behind))
                 .unwrap_or_else(Instant::now);
-            let _ = events.send(PipelineEvent::Committed(text.clone()));
+            let _ = events.send(PipelineEvent::Committed(hypothesis.text.clone()));
             let job = Job::Speak {
-                text,
-                pause_after: hypothesis.is_final,
+                text: hypothesis.text,
                 heard_at,
                 typed: false,
             };
             if jobs.send(job).is_err() {
-                break;
+                return Ok(());
             }
         }
-        let pending = if hypothesis.is_final {
-            String::new()
-        } else {
-            committer
-                .pending(&hypothesis.text)
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let _ = events.send(PipelineEvent::Partial(pending));
     }
     Ok(())
 }
 
-/// Recognized text has no punctuation, which makes voices read every phrase
-/// in the same flat way. A full stop where the speaker paused and a comma
-/// where a sentence carries on gives them a natural fall or continuation.
-fn punctuate(text: &str, pause_after: bool) -> String {
+/// Makes sure the text ends like a sentence, so the voice does not trail
+/// off (typed text often has no full stop).
+fn punctuate(text: &str) -> String {
     let text = text.trim();
     if text.is_empty() || text.ends_with(['.', '!', '?', ',', ';', ':', '…']) {
         return text.to_string();
     }
-    format!("{text}{}", if pause_after { "." } else { "," })
+    format!("{text}.")
+}
+
+/// Splits text into sentences. Very short ones stay with their neighbour:
+/// voices need a few words to find their tone.
+fn sentences(text: &str) -> Vec<String> {
+    const MIN_WORDS: usize = 4;
+    let mut out: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for word in text.split_whitespace() {
+        current.push(word);
+        if word.ends_with(['.', '!', '?', '…']) && current.len() >= MIN_WORDS {
+            out.push(current.join(" "));
+            current.clear();
+        }
+    }
+    if !current.is_empty() {
+        let rest = current.join(" ");
+        match out.last_mut() {
+            Some(last) if current.len() < MIN_WORDS => {
+                last.push(' ');
+                last.push_str(&rest);
+            }
+            _ => out.push(rest),
+        }
+    }
+    out
 }
 
 /// The speaking worker: owns the loaded voice models and the output queue.
@@ -322,7 +362,10 @@ struct Speaker {
     models_root: PathBuf,
     threads: i32,
     /// Loaded models stay in memory so switching back is instant.
-    backends: HashMap<VoiceModel, SherpaVoice>,
+    backends: HashMap<(VoiceModel, bool), SherpaVoice>,
+    recognizer: Arc<SharedTranscriber>,
+    /// Samples as given and as prepared for cloning, most recent last.
+    references: Vec<(Option<Arc<ReferenceClip>>, Arc<ReferenceClip>)>,
     selection: VoiceSelection,
     out: rtrb::Producer<f32>,
     stop: Arc<AtomicBool>,
@@ -346,7 +389,6 @@ impl Speaker {
                 }
                 Job::Speak {
                     text,
-                    pause_after,
                     heard_at,
                     typed,
                 } => {
@@ -354,17 +396,24 @@ impl Speaker {
                         continue;
                     }
                     let selection = self.selection.clone();
-                    let started = Instant::now();
-                    match self.synthesize(&punctuate(&text, pause_after), &selection) {
-                        Ok(samples) => {
-                            let _ = self.events.send(PipelineEvent::Spoke {
-                                text,
-                                latency: heard_at.elapsed(),
-                                synthesis: started.elapsed(),
-                            });
-                            self.play(&samples, typed);
+                    let mut first = true;
+                    for sentence in sentences(&punctuate(&text)) {
+                        let started = Instant::now();
+                        match self.synthesize(&sentence, &selection) {
+                            Ok(samples) => {
+                                if std::mem::take(&mut first) {
+                                    let _ = self.events.send(PipelineEvent::Spoke {
+                                        text: text.clone(),
+                                        latency: heard_at.elapsed(),
+                                        synthesis: started.elapsed(),
+                                    });
+                                }
+                                if !self.play(&samples, typed) {
+                                    break;
+                                }
+                            }
+                            Err(err) => log::warn!("could not speak “{sentence}”: {err:#}"),
                         }
-                        Err(err) => log::warn!("could not speak “{text}”: {err:#}"),
                     }
                 }
                 Job::Preview { text, voice } => match self.synthesize(&text, &voice) {
@@ -383,30 +432,75 @@ impl Speaker {
 
     /// Loads the selected voice and reports whether it is usable.
     fn announce_voice(&mut self) {
-        let model = self.selection.model;
-        let event = match self.backend(model) {
-            Ok(_) => PipelineEvent::VoiceReady,
+        let selection = self.selection.clone();
+        // Preparing the sample now keeps the first phrase fast.
+        let ready = self
+            .backend(selection.model, selection.params.light)
+            .map(|_| ())
+            .and_then(|()| self.prepared(&selection).map(|_| ()));
+        let event = match ready {
+            Ok(()) => PipelineEvent::VoiceReady,
             Err(err) => PipelineEvent::VoiceFailed(format!("{err:#}")),
         };
         let _ = self.events.send(event);
     }
 
-    fn backend(&mut self, model: VoiceModel) -> Result<&mut SherpaVoice> {
-        if !self.backends.contains_key(&model) {
-            let dir = self.models_root.join(model.folder());
-            if !dir.is_dir() {
-                bail!("voice model not found: {}", dir.display());
+    fn backend(&mut self, model: VoiceModel, light: bool) -> Result<&mut SherpaVoice> {
+        if !self.backends.contains_key(&(model, light)) {
+            if !voice_installed(&self.models_root, model) {
+                bail!("voice model not installed: {}", model.id());
             }
-            let backend = model.load(&dir, self.threads)?;
-            self.backends.insert(model, backend);
+            let backend = model.load(&self.models_root, self.threads, light)?;
+            self.backends.insert((model, light), backend);
         }
-        Ok(self.backends.get_mut(&model).expect("inserted above"))
+        Ok(self
+            .backends
+            .get_mut(&(model, light))
+            .expect("inserted above"))
+    }
+
+    /// The voice settings with the sample ready for cloning: trimmed to its
+    /// best part and transcribed, if the model needs that.
+    fn prepared(&mut self, selection: &VoiceSelection) -> Result<VoiceParams> {
+        let mut params = selection.params.clone();
+        let done = params.reference.as_ref().is_some_and(|r| r.text.is_some());
+        if !selection.model.needs_transcript() || done {
+            return Ok(params);
+        }
+        let known =
+            self.references
+                .iter()
+                .find(|(original, _)| match (original, &params.reference) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                    (None, None) => true,
+                    _ => false,
+                });
+        let ready = match known {
+            Some((_, ready)) => ready.clone(),
+            None => {
+                let clip = match &params.reference {
+                    Some(clip) => clip.clone(),
+                    None => Arc::new(default_reference(&self.models_root)?),
+                };
+                let transcriber = self.recognizer.get()?;
+                let ready = Arc::new(reference::prepare(&clip, &self.models_root, &transcriber)?);
+                if self.references.len() >= 16 {
+                    self.references.remove(0);
+                }
+                self.references
+                    .push((params.reference.take(), ready.clone()));
+                ready
+            }
+        };
+        params.reference = Some(ready);
+        Ok(params)
     }
 
     /// Speaks `text` and returns audio at the pipeline sample rate.
     fn synthesize(&mut self, text: &str, selection: &VoiceSelection) -> Result<Vec<f32>> {
-        let backend = self.backend(selection.model)?;
-        let samples = backend.synthesize(text, &selection.params)?;
+        let params = self.prepared(selection)?;
+        let backend = self.backend(selection.model, params.light)?;
+        let samples = backend.synthesize(text, &params)?;
         let resampler = LinearResampler::create(backend.sample_rate() as i32, SAMPLE_RATE as i32)
             .context("could not create the output resampler")?;
         Ok(resampler.resample(&samples, true))
@@ -415,13 +509,14 @@ impl Speaker {
     /// Queues audio for the virtual microphone, waiting whenever the queue
     /// is full. Recognized speech is abandoned if the user switches back
     /// to their real voice; typed text always finishes.
-    fn play(&mut self, samples: &[f32], typed: bool) {
+    /// Returns false if it was abandoned.
+    fn play(&mut self, samples: &[f32], typed: bool) -> bool {
         let mut rest = samples;
         while !rest.is_empty() {
             if self.stop.load(Ordering::Relaxed)
                 || (!typed && !self.speaking.load(Ordering::Relaxed))
             {
-                break;
+                return false;
             }
             let room = self.out.slots().min(rest.len());
             if room == 0 {
@@ -436,6 +531,7 @@ impl Speaker {
             }
             rest = &rest[room..];
         }
+        true
     }
 }
 
@@ -443,63 +539,24 @@ impl Speaker {
 mod tests {
     use super::*;
 
-    fn hyp(text: &str, is_final: bool) -> Hypothesis {
-        Hypothesis {
-            text: text.into(),
-            is_final,
-            seconds_since_last_word: 0.0,
-        }
+    #[test]
+    fn typed_text_gets_a_full_stop() {
+        assert_eq!(punctuate("hello there"), "hello there.");
+        assert_eq!(punctuate("really?"), "really?");
+        assert_eq!(punctuate("  "), "");
     }
 
     #[test]
-    fn short_phrases_wait_for_the_pause() {
-        let mut c = Committer::default();
-        assert_eq!(c.update(&hyp("hello", false)), None);
-        assert_eq!(c.update(&hyp("hello there", false)), None);
+    fn long_text_is_spoken_sentence_by_sentence() {
         assert_eq!(
-            c.update(&hyp("hello there", true)),
-            Some("hello there".into())
+            sentences("Wait. What are you doing? I think we should go now. Okay?"),
+            [
+                "Wait. What are you doing?",
+                "I think we should go now. Okay?"
+            ]
         );
-    }
-
-    #[test]
-    fn long_runs_commit_early_and_hold_back_the_newest_words() {
-        let mut c = Committer::default();
-        assert_eq!(
-            c.update(&hyp("one two three four five six seven", false)),
-            None
-        );
-        assert_eq!(
-            c.update(&hyp("one two three four five six seven eight", false)),
-            Some("one two three four five six".into())
-        );
-        // The pause commits only what is left.
-        assert_eq!(
-            c.update(&hyp("one two three four five six seven eight nine", true)),
-            Some("seven eight nine".into())
-        );
-        // The next utterance starts fresh.
-        assert_eq!(c.update(&hyp("again", true)), Some("again".into()));
-    }
-
-    #[test]
-    fn punctuation_marks_pauses_and_continuations() {
-        assert_eq!(punctuate("hello there", true), "hello there.");
-        assert_eq!(punctuate("and then we", false), "and then we,");
-        assert_eq!(punctuate("really?", true), "really?");
-        assert_eq!(punctuate("  ", true), "");
-    }
-
-    #[test]
-    fn a_final_with_nothing_new_commits_nothing() {
-        let mut c = Committer::default();
-        assert_eq!(c.update(&hyp("", true)), None);
-    }
-
-    #[test]
-    fn a_shrinking_hypothesis_does_not_panic() {
-        let mut c = Committer::default();
-        c.update(&hyp("a b c d e f g h i j", false));
-        assert_eq!(c.update(&hyp("a b", true)), None);
+        assert_eq!(sentences("Yeah."), ["Yeah."]);
+        assert_eq!(sentences("no full stop at all"), ["no full stop at all"]);
+        assert!(sentences("").is_empty());
     }
 }

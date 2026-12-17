@@ -42,7 +42,7 @@ pub fn present(state: &Rc<State>) {
     let draft = Rc::new(Draft::default());
 
     let root = models_dir();
-    let can_clone = voice_installed(&root, VoiceModel::Pocket);
+    let can_clone = voice_installed(&root, VoiceModel::Zip);
     let can_builtin = voice_installed(&root, VoiceModel::Supertonic);
 
     // ── Step 1: choose a method ───────────────────────────────────────────
@@ -67,7 +67,7 @@ pub fn present(state: &Rc<State>) {
     if can_clone {
         methods.append(&method_row(
             tr("From a Recording"),
-            tr("Upload or record about ten seconds of clean speech"),
+            tr("Upload or record about ten seconds of clean English speech"),
             "audio-input-microphone-symbolic",
             "recording",
         ));
@@ -505,11 +505,12 @@ fn cloned_selection(draft: &Draft) -> Option<VoiceSelection> {
     let sample = draft.sample.borrow();
     let audio = sample.as_ref()?;
     Some(VoiceSelection {
-        model: VoiceModel::Pocket,
+        model: VoiceModel::Zip,
         params: VoiceParams {
             reference: Some(Arc::new(ReferenceClip {
                 samples: audio.samples.clone(),
                 sample_rate: audio.sample_rate,
+                text: None,
             })),
             ..VoiceParams::default()
         },

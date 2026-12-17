@@ -5,8 +5,8 @@ a virtual microphone that other apps (Discord, VRChat, OBS) can use.
 
 **Status: early development.** The virtual microphone can carry your real
 voice ("Passthrough") or a transformed one: your speech is transcribed and
-spoken again by a voice model, all on your own machine. Presets, voice
-creation, settings and OSC come next; see the design doc for the roadmap.
+spoken again by a voice model, all on your own machine. A chain of filters
+and plugins cleans up the microphone first.
 
 - App ID: `io.github.nykouu.Transmogrify`
 - Licence: GPL-3.0-or-later (see `COPYING`)
@@ -15,8 +15,9 @@ creation, settings and OSC come next; see the design doc for the roadmap.
 
 | Path | What it is |
 | --- | --- |
-| `crates/transmogrify-core` | The engine, with no UI code: PipeWire audio, speech recognition, voice backends and the pipeline that joins them |
+| `crates/transmogrify-core` | The engine, with no UI code: PipeWire audio, microphone filters, speech recognition, voice backends and the pipeline that joins them |
 | `crates/transmogrify` | The libadwaita app |
+| `crates/transmogrify-plugins` | Loads CLAP, LV2, VST 3 and VST 2 plugins, each in its own process |
 | `crates/transmogrify-bench` | Latency benchmark: runs recorded clips through the pipeline |
 | `scripts/` | `fetch-models.sh` downloads the models; `install-local.sh` installs the app into `~/.local` |
 | `po/` | Translations (gettext domain `transmogrify`) |
@@ -37,10 +38,13 @@ Then run:
 cargo run --release -p transmogrify
 ```
 
+LV2 plugins also need the `lilv` library when the app runs (`sudo pacman -S
+lilv`); the other plugin formats need nothing extra.
+
 To add it to your app launcher (and register `.voicepreset` files), run
 `scripts/install-local.sh`; `--remove` undoes it.
 
-On first start the app offers to download its models (about 540 MB, kept in
+On first start the app offers to download its models (about 1.6 GB, kept in
 `~/.local/share/transmogrify/models`). `scripts/fetch-models.sh` does the
 same from a terminal.
 
@@ -66,11 +70,72 @@ The first build also downloads the prebuilt sherpa-onnx library (about
 6. The headphones button plays the transformed voice on your own speakers
    too. Use headphones, or the microphone will hear it.
 7. `Ctrl+M` mutes, `Ctrl+Q` quits. Closing the window keeps the virtual
-   microphone running; launch the app again to bring the window back.
+   microphone running; launch the app again, or click the tray icon, to bring
+   the window back.
 
-**Preferences** (`Ctrl+,`) has the microphone choice, Light Mode (faster,
-slightly rougher built-in voices), OSC, and what happens if the voice fails
+**Preferences** (`Ctrl+,`) has start at login, the tray icon, the microphone
+choice, how long a pause ends a sentence, Light Mode (faster, slightly rougher
+built-in voices), OSC, and what happens if the voice fails
 while live: go silent (default) or fall back to your real voice.
+
+### Starting with the computer
+
+In Preferences › General, **Start at Login** adds the app to your session's
+autostart, and **Start in the Background** keeps its window closed then.
+**Show Tray Icon** adds an icon with a menu to mute, switch voices and quit. The
+tray needs a desktop that supports StatusNotifier icons: KDE Plasma does, and
+GNOME does with the AppIndicator extension.
+
+### Processing
+
+The **Processing** tab cleans up the microphone before anything else uses it:
+recognition, your real voice in Passthrough, and recordings for new voices. It
+replaces a separate Easy Effects chain. Do not run both on the same microphone.
+
+Choose a **Starting Point**, then change what you like:
+
+| Starting point | For |
+| --- | --- |
+| Clean Voice (default) | Most microphones: only removes noise |
+| Noisy Room | Fans, keyboards and rumble, and a steady volume |
+| People Around Me | Others talking nearby: keeps only your voice |
+| Broadcast | A full, even sound |
+
+**Hear Yourself** records five seconds and plays them back processed. Filters run from
+top to bottom. Each has one or two main settings, with the rest under Advanced.
+
+| Filter | What it does |
+| --- | --- |
+| Noise Suppression | Removes noise; Strong also removes voices much quieter than yours |
+| Voice Lock | Keeps one voice and removes the others |
+| Noise Gate | Silence while you are not talking; Set for Me measures your room |
+| Compressor, Auto Volume, Limiter | Even out loud and quiet |
+| Tone, De-Esser, Rumble Filter | Bass, clarity and treble; softer “s” sounds; no low rumble |
+
+Voice Lock works best with a recording of your voice: open it and press
+Record. Without one it locks onto the first voice it hears. It can let another
+voice through while you are silent if that voice is nearly as loud as yours, so
+keep the microphone close.
+
+### Plugins
+
+**Add** also lists the LV2, VST 3, CLAP and VST 2 plugins in the usual folders.
+Windows plugins work through [yabridge](https://github.com/robbert-vdh/yabridge):
+run `yabridgectl sync` and they appear in the list. Plugins for instruments and
+other things without an audio input are left out.
+
+Every plugin runs in its own process. If one crashes, your microphone carries
+on without it and the app offers to restart it. LV2 plugins show their settings
+as sliders only; the others can also open their own window.
+
+The chain is saved in `~/.config/transmogrify/processing.toml`.
+
+### Getting a voice to sound right
+
+Cloned voices copy everything about the sample, so use 5 to 10 seconds of one
+person speaking at a normal pace, without music or other voices. Longer
+recordings are fine: the best stretch is picked, trimmed and, if it is noisy,
+cleaned. English samples work best.
 
 Presets are folders in `~/.local/share/transmogrify/presets`; settings are in
 `~/.config/transmogrify/settings.toml`.
@@ -79,8 +144,8 @@ A few things can be overridden with environment variables:
 
 | Variable | Meaning |
 | --- | --- |
-| `TRANSMOGRIFY_VOICE` | Model of the Default Voice: `pocket` (default) or `supertonic` (faster) |
-| `TRANSMOGRIFY_SAMPLE` | A WAV file for the Default Voice to imitate (`pocket` only) |
+| `TRANSMOGRIFY_VOICE` | Model of the Default Voice: `zipvoice` (default), `pocket` or `supertonic` (faster) |
+| `TRANSMOGRIFY_SAMPLE` | A WAV file for the Default Voice to imitate (`zipvoice` and `pocket`) |
 | `TRANSMOGRIFY_SPEAKER` | Speaker number of the Default Voice (`supertonic` only) |
 | `TRANSMOGRIFY_INPUT` | PipeWire node name of the microphone to use, overriding Preferences |
 | `TRANSMOGRIFY_MODELS` | A different models folder |
@@ -127,7 +192,8 @@ cargo run --release -p transmogrify-bench -- recordings/*.wav
 cargo run --release -p transmogrify-bench -- --voice supertonic --csv out.csv --save heard/ clip.wav
 ```
 
-`--save` writes each synthesized phrase as a WAV file so the voice can be
+`--filters` picks the microphone filters to run first (`off`, `normal`,
+`clean`, `noisy`, `people` or `broadcast`). `--save` writes each synthesized phrase as a WAV file so the voice can be
 listened to. `--help` lists the options.
 
 ## Models and their licences
@@ -137,8 +203,14 @@ redistributing a model with the app.
 
 | Model | Used for | Licence |
 | --- | --- | --- |
-| Streaming Zipformer (English, 2023-06-26) | Speech recognition | Apache-2.0 |
-| Kyutai Pocket TTS | Voice cloning on the CPU | Weights CC-BY-4.0 |
+| NVIDIA Parakeet TDT 0.6B v2 (English) | Speech recognition | CC-BY-4.0 |
+| NVIDIA NeMo Conformer CTC small (English) | Telling how numbers were said | Check the NGC model card |
+| Silero VAD | Detecting speech | MIT |
+| DPDFNet 2 (48 kHz) | Noise suppression | Apache-2.0 |
+| VoxLock | Voice Lock | Apache-2.0 |
+| ZipVoice Distill | Voice cloning on the CPU | Apache-2.0 per its model card; trained on the Emilia dataset, so check before commercial use |
+| Vocos 24 kHz | Vocoder for ZipVoice | MIT |
+| Kyutai Pocket TTS | Alternative cloning, and the default voice’s sample | Weights CC-BY-4.0 |
 | Supertonic 3 | Built-in voices | Weights OpenRAIL-M |
 
 ## Translations
@@ -148,6 +220,6 @@ Source files with strings are listed in `po/POTFILES.in`. To refresh the
 template (gettext 0.24 or newer understands Rust):
 
 ```sh
-xgettext --language=Rust --keyword=tr --from-code=UTF-8 \
+xgettext --language=Rust --keyword=tr --keyword=label --from-code=UTF-8 \
   --files-from=po/POTFILES.in --output=po/transmogrify.pot
 ```

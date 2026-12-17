@@ -1,14 +1,16 @@
 //! PipeWire audio engine.
 //!
-//! Phase 1 of the roadmap: capture the microphone and publish a virtual
-//! microphone ("Transmogrify Mic") that other applications can select. For
-//! now the virtual mic carries the real voice straight through; later phases
-//! put speech recognition and a TTS backend between the two streams.
+//! Captures the microphone, passes it through the processing chain and publishes a virtual
+//! microphone ("Transmogrify Mic") that other applications can select. It
+//! carries either the processed real voice or synthesized speech.
 //!
-//! The engine owns one thread running a PipeWire main loop with two streams:
+//! One thread runs a PipeWire main loop with the streams; another cleans the
+//! captured audio and hands it to everything that uses it:
 //!
 //! ```text
-//! microphone ──▶ capture stream ──▶ ring buffer ──▶ source stream ──▶ "Transmogrify Mic"
+//! microphone ──▶ capture stream ──▶ [process thread] ─┬▶ source stream ──▶ "Transmogrify Mic"
+//!                                                   ├▶ speech recognition
+//!                                                   └▶ recorder
 //! ```
 //!
 //! Both `process` callbacks run on PipeWire's realtime thread, so they never
@@ -26,6 +28,7 @@ use pw::spa;
 use pw::spa::pod::Pod;
 use pw::stream::{StreamBox, StreamFlags, StreamState};
 
+use crate::chain::{Chain, ChainCommand, ChainConfig, ChainEvent, Levels, StageLevels};
 use crate::SAMPLE_RATE;
 
 const F32_SIZE: usize = std::mem::size_of::<f32>();
@@ -39,8 +42,12 @@ const RING_CAPACITY: usize = SAMPLE_RATE as usize / 2;
 const MAX_QUEUED: usize = SAMPLE_RATE as usize / 25;
 
 /// Capacity of the tap that feeds microphone audio to speech recognition
-/// (2 s; if recognition falls further behind than that, audio is skipped).
-const TAP_CAPACITY: usize = SAMPLE_RATE as usize * 2;
+/// (20 s; recognizing a long phrase on a slow computer can take a while. If
+/// it falls further behind than that, audio is skipped).
+const TAP_CAPACITY: usize = SAMPLE_RATE as usize * 20;
+
+/// Queue of captured audio waiting to be cleaned (2 s).
+const RAW_CAPACITY: usize = SAMPLE_RATE as usize * 2;
 
 /// Capacity of the queue of synthesized speech waiting to be played (5 s).
 /// The voice thread waits when it is full.
@@ -71,6 +78,11 @@ pub struct AudioConfig {
     /// Capture from this PipeWire node (name or serial) instead of the
     /// system default input.
     pub input_target: Option<String>,
+    /// The filters and plugins to start with; see
+    /// [`AudioEngine::chain_command`].
+    pub processing: ChainConfig,
+    /// Folder with the models some filters need.
+    pub models_root: std::path::PathBuf,
 }
 
 impl Default for AudioConfig {
@@ -79,6 +91,8 @@ impl Default for AudioConfig {
             mic_node_name: "transmogrify_mic".into(),
             mic_description: "Transmogrify Mic".into(),
             input_target: None,
+            processing: ChainConfig::default(),
+            models_root: crate::models::models_dir(),
         }
     }
 }
@@ -143,6 +157,10 @@ pub struct PipelineIo {
 /// State shared between the realtime callbacks and the rest of the app.
 #[derive(Default)]
 struct Shared {
+    /// Tells the process thread to stop.
+    stopping: AtomicBool,
+    /// Loudest processed sample, whatever the virtual microphone carries.
+    processed_peak: AtomicU32,
     muted: AtomicBool,
     source: AtomicU8,
     /// Play synthesized speech on the user's own speakers too.
@@ -184,6 +202,10 @@ pub struct AudioEngine {
     shared: Arc<Shared>,
     commands: pw::channel::Sender<Command>,
     thread: Option<JoinHandle<()>>,
+    processor: Option<JoinHandle<()>>,
+    chain: mpsc::Sender<ChainCommand>,
+    chain_events: Mutex<mpsc::Receiver<ChainEvent>>,
+    levels: Levels,
     config: AudioConfig,
     pipeline_io: Mutex<Option<PipelineIo>>,
     recorder: Mutex<rtrb::Consumer<f32>>,
@@ -203,6 +225,32 @@ impl AudioEngine {
         let (record_tx, record_rx) = rtrb::RingBuffer::<f32>::new(RECORD_CAPACITY);
         let (preview_tx, preview_rx) = rtrb::RingBuffer::<f32>::new(PREVIEW_CAPACITY);
 
+        let (raw_tx, raw_rx) = rtrb::RingBuffer::<f32>::new(RAW_CAPACITY);
+        let (real_tx, real_rx) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
+
+        let (chain, commands_rx) = mpsc::channel();
+        let (chain_events_tx, chain_events) = mpsc::channel();
+        let levels = Levels::default();
+        let _ = chain.send(ChainCommand::Configure(config.processing.clone()));
+        let processor = {
+            let shared = shared.clone();
+            let chain = Chain::new(&config.models_root, chain_events_tx, levels.clone());
+            std::thread::Builder::new()
+                .name("transmogrify-process".into())
+                .spawn(move || {
+                    process_loop(
+                        &shared,
+                        chain,
+                        commands_rx,
+                        raw_rx,
+                        real_tx,
+                        tap_tx,
+                        record_tx,
+                    )
+                })
+                .context("could not start the processing thread")?
+        };
+
         let thread = {
             let shared = shared.clone();
             let config = config.clone();
@@ -210,9 +258,9 @@ impl AudioEngine {
                 .name("transmogrify-audio".into())
                 .spawn(move || {
                     let rings = LoopRings {
-                        tap: tap_tx,
+                        raw: raw_tx,
+                        real: real_rx,
                         voice: voice_rx,
-                        record: record_tx,
                         preview: preview_rx,
                     };
                     run_loop(config, shared, command_rx, ready_tx, rings)
@@ -220,11 +268,19 @@ impl AudioEngine {
                 .context("could not start the audio thread")?
         };
 
+        let stop_processor = |shared: &Shared, processor: JoinHandle<()>| {
+            shared.stopping.store(true, Ordering::Relaxed);
+            let _ = processor.join();
+        };
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Self {
                 shared,
                 commands,
                 thread: Some(thread),
+                processor: Some(processor),
+                chain,
+                chain_events: Mutex::new(chain_events),
+                levels,
                 config,
                 pipeline_io: Mutex::new(Some(PipelineIo {
                     mic: tap_rx,
@@ -235,10 +291,12 @@ impl AudioEngine {
             }),
             Ok(Err(err)) => {
                 let _ = thread.join();
+                stop_processor(&shared, processor);
                 Err(err)
             }
             Err(_) => {
                 let _ = thread.join();
+                stop_processor(&shared, processor);
                 Err(anyhow!("the audio thread stopped before it was ready"))
             }
         }
@@ -266,6 +324,35 @@ impl AudioEngine {
         if source == OutputSource::Passthrough {
             self.shared.flush_voice.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Changes the processing chain or something in it.
+    pub fn chain_command(&self, command: ChainCommand) {
+        let _ = self.chain.send(command);
+    }
+
+    /// Next pending event of the processing chain, if any.
+    pub fn poll_chain_event(&self) -> Option<ChainEvent> {
+        self.chain_events.lock().ok()?.try_recv().ok()
+    }
+
+    /// Levels around a stage of the chain since the last call.
+    pub fn take_stage_levels(&self, id: u32) -> StageLevels {
+        self.levels
+            .lock()
+            .ok()
+            .and_then(|mut levels| {
+                let levels = levels.get_mut(&id)?;
+                let current = *levels;
+                levels.input = 0.0;
+                Some(current)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Loudest processed microphone sample since the last call.
+    pub fn take_processed_peak(&self) -> f32 {
+        take_peak(&self.shared.processed_peak)
     }
 
     /// Also plays synthesized speech on the user's own speakers.
@@ -367,14 +454,69 @@ impl Drop for AudioEngine {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        self.shared.stopping.store(true, Ordering::Relaxed);
+        if let Some(processor) = self.processor.take() {
+            let _ = processor.join();
+        }
+    }
+}
+
+/// Passes captured audio through the chain and on. Runs on its own thread
+/// because models and plugins are too heavy for the realtime callbacks.
+fn process_loop(
+    shared: &Shared,
+    mut chain: Chain,
+    commands: mpsc::Receiver<ChainCommand>,
+    mut raw: rtrb::Consumer<f32>,
+    mut real: rtrb::Producer<f32>,
+    mut tap: rtrb::Producer<f32>,
+    mut record: rtrb::Producer<f32>,
+) {
+    let mut buffer = Vec::new();
+    while !shared.stopping.load(Ordering::Relaxed) {
+        while let Ok(command) = commands.try_recv() {
+            chain.command(command);
+        }
+        let available = raw.slots();
+        if available == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            continue;
+        }
+        buffer.clear();
+        if let Ok(chunk) = raw.read_chunk(available) {
+            buffer.extend(chunk);
+        }
+        let recording = shared.recording.load(Ordering::Relaxed);
+        // While our own speech plays on the speakers, feed silence to speech
+        // recognition instead of the echo.
+        let echoing = shared.monitoring.load(Ordering::Relaxed)
+            && shared.since_voice.load(Ordering::Relaxed) < ECHO_HOLD;
+        let mut dropped = 0u64;
+        let mut peak = 0f32;
+        for value in chain.process(&buffer) {
+            peak = peak.max(value.abs());
+            if real.push(value).is_err() {
+                dropped += 1;
+            }
+            // Speech recognition gets its own copy. If nobody is reading
+            // (or it has fallen far behind) samples are skipped.
+            let _ = tap.push(if echoing { 0.0 } else { value });
+            if recording {
+                let _ = record.push(value);
+            }
+        }
+        raise_peak(&shared.processed_peak, peak);
+        if dropped > 0 {
+            shared.dropped_samples.fetch_add(dropped, Ordering::Relaxed);
+        }
     }
 }
 
 /// The queue ends used by the realtime callbacks.
 struct LoopRings {
-    tap: rtrb::Producer<f32>,
+    raw: rtrb::Producer<f32>,
+    real: rtrb::Consumer<f32>,
     voice: rtrb::Consumer<f32>,
-    record: rtrb::Producer<f32>,
     preview: rtrb::Consumer<f32>,
 }
 
@@ -401,9 +543,9 @@ fn run_loop_inner(
     rings: LoopRings,
 ) -> Result<()> {
     let LoopRings {
-        mut tap,
+        mut raw,
+        real: mut consumer,
         mut voice,
-        mut record,
         mut preview,
     } = rings;
     let (mut monitor_tx, mut monitor_rx) = rtrb::RingBuffer::<f32>::new(MONITOR_CAPACITY);
@@ -416,8 +558,6 @@ fn run_loop_inner(
     let core = context
         .connect_rc(None)
         .context("could not connect to PipeWire (is it running?)")?;
-
-    let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
 
     // ── Microphone capture ────────────────────────────────────────────────
     let mut capture_props = properties! {
@@ -466,24 +606,13 @@ fn run_loop_inner(
                 return;
             };
 
-            let recording = shared.recording.load(Ordering::Relaxed);
-            // While our own speech plays on the speakers, feed silence to
-            // speech recognition instead of the echo.
-            let echoing = shared.monitoring.load(Ordering::Relaxed)
-                && shared.since_voice.load(Ordering::Relaxed) < ECHO_HOLD;
             let mut peak = 0f32;
             let mut dropped = 0u64;
             for sample in bytes.chunks_exact(F32_SIZE) {
                 let value = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
                 peak = peak.max(value.abs());
-                if producer.push(value).is_err() {
+                if raw.push(value).is_err() {
                     dropped += 1;
-                }
-                // Speech recognition gets its own copy. If nobody is
-                // reading (or it has fallen far behind) samples are skipped.
-                let _ = tap.push(if echoing { 0.0 } else { value });
-                if recording {
-                    let _ = record.push(value);
                 }
             }
             raise_peak(&shared.input_peak, peak);

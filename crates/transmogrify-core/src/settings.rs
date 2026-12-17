@@ -4,12 +4,18 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// PipeWire node name of the microphone to use; `None` follows the
     /// system default.
     pub input_device: Option<String>,
+    /// From before the processing chain existed; only read, see
+    /// [`crate::chain::ChainConfig::load`].
+    #[serde(skip_serializing)]
+    pub noise_suppression: Option<crate::denoise::NoiseSuppression>,
+    /// Seconds of silence after speech before the voice answers.
+    pub pause: f32,
     /// If the transformed voice fails while live, switch to the real voice
     /// instead of going silent.
     pub fall_back_to_microphone: bool,
@@ -17,12 +23,32 @@ pub struct Settings {
     pub tour_done: bool,
     /// Trade a little voice quality for speed.
     pub light_mode: bool,
+    /// Show an icon in the system tray.
+    pub tray: bool,
+    /// Start without showing the window when started at login.
+    pub start_hidden: bool,
     /// OSC control and the VRChat profile.
     pub osc: crate::osc::OscSettings,
 }
 
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            input_device: None,
+            noise_suppression: None,
+            pause: crate::stt::DEFAULT_PAUSE_SECS,
+            fall_back_to_microphone: false,
+            tour_done: false,
+            light_mode: false,
+            tray: false,
+            start_hidden: true,
+            osc: Default::default(),
+        }
+    }
+}
+
 impl Settings {
-    fn path() -> PathBuf {
+    pub(crate) fn path() -> PathBuf {
         if let Some(path) = std::env::var_os("TRANSMOGRIFY_SETTINGS").filter(|v| !v.is_empty()) {
             return PathBuf::from(path);
         }
@@ -72,6 +98,8 @@ mod tests {
             toml::from_str("fall_back_to_microphone = true\nfuture_key = 1\n").unwrap();
         assert!(settings.fall_back_to_microphone);
         assert_eq!(settings.input_device, None);
+        assert_eq!(settings.noise_suppression, None);
+        assert_eq!(settings.pause, crate::stt::DEFAULT_PAUSE_SECS);
         let text = toml::to_string_pretty(&settings).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);
     }

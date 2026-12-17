@@ -42,7 +42,7 @@ const MAX_SAMPLE_BYTES: u64 = 50 * 1024 * 1024;
 struct Manifest {
     format: u32,
     app_version: String,
-    /// Voice model the preset needs (`pocket` or `supertonic`).
+    /// Voice model the preset needs (`zipvoice` or `supertonic`).
     model: String,
 }
 
@@ -50,7 +50,7 @@ struct Manifest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum PresetVoice {
-    /// Imitates the recording stored beside the preset (Pocket TTS).
+    /// Imitates the recording stored beside the preset (ZipVoice).
     Cloned,
     /// One of Supertonic's built-in speakers.
     Builtin { speaker: i32 },
@@ -77,7 +77,7 @@ fn default_speed() -> f32 {
 impl Preset {
     pub fn model(&self) -> VoiceModel {
         match self.voice {
-            PresetVoice::Cloned => VoiceModel::Pocket,
+            PresetVoice::Cloned => VoiceModel::Zip,
             PresetVoice::Builtin { .. } => VoiceModel::Supertonic,
         }
     }
@@ -509,7 +509,7 @@ mod tests {
         assert_eq!(names, ["Announcer", "Gremlin", "Gremlin!"]);
 
         let selection = store.selection(&cloned).unwrap();
-        assert_eq!(selection.model, VoiceModel::Pocket);
+        assert_eq!(selection.model, VoiceModel::Zip);
         assert_eq!(
             selection.params.reference.as_ref().unwrap().sample_rate,
             16_000

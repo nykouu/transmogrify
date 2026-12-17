@@ -3,11 +3,17 @@
 //! can be tested and benchmarked headless.
 
 pub mod audio;
+pub mod chain;
+pub mod denoise;
+pub mod filters;
 pub mod models;
+pub mod numbers;
 pub mod osc;
 pub mod pipeline;
 pub mod presets;
+pub mod reference;
 pub mod settings;
+pub mod spoken;
 pub mod stt;
 pub mod tts;
 pub mod wav;

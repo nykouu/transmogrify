@@ -13,8 +13,23 @@ use anyhow::{anyhow, bail, Context as _, Result};
 
 use crate::tts::VoiceModel;
 
-/// Folder name of the default streaming speech recognition model.
-pub const DEFAULT_STT_MODEL: &str = "sherpa-onnx-streaming-zipformer-en-2023-06-26";
+/// Folder of the speech recognition model.
+pub const STT_MODEL: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
+/// Writes every word out, numbers included; see [`crate::numbers`].
+pub const VERBATIM_MODEL: &str = "sherpa-onnx-nemo-ctc-en-conformer-small";
+/// Detects when someone is speaking.
+pub const VAD_MODEL: &str = "silero_vad.onnx";
+/// Removes background noise (48 kHz, streaming).
+pub const DENOISER_MODEL: &str = "dpdfnet2_48khz_hr.onnx";
+/// ZipVoice as earlier versions installed it: compressed weights only.
+pub const EARLIER_ZIPVOICE: &str = "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia";
+/// Voice Lock: learns whose voice to keep, and keeps it.
+pub const VOICE_LOCK_ENROLL: &str = "voxlock_enroll.onnx";
+pub const VOICE_LOCK_CHUNK: &str = "voxlock_chunk_int8.onnx";
+/// Turns ZipVoice's output into sound.
+pub const VOCODER_MODEL: &str = "vocos_24khz.onnx";
+/// English pronunciations for ZipVoice.
+pub const ENGLISH_LEXICON: &str = "lexicon-en-us.txt";
 
 /// The folder that holds one sub-folder per model. The
 /// `TRANSMOGRIFY_MODELS` environment variable overrides it.
@@ -30,43 +45,87 @@ pub fn models_dir() -> PathBuf {
     data_home.join("transmogrify").join("models")
 }
 
-/// True if the folder of `model` exists under `root`.
+/// True if everything `model` needs exists under `root`.
 pub fn voice_installed(root: &Path, model: VoiceModel) -> bool {
-    root.join(model.folder()).is_dir()
+    let folder = root.join(model.folder()).is_dir();
+    // The compressed ZipVoice of earlier versions still works.
+    let earlier = model == VoiceModel::Zip && root.join(EARLIER_ZIPVOICE).is_dir();
+    (folder || earlier) && model.extra_files().iter().all(|f| root.join(f).exists())
 }
 
-/// True if the speech recognition model exists under `root`.
+/// True if the speech recognition models exist under `root`.
 pub fn stt_installed(root: &Path) -> bool {
-    root.join(DEFAULT_STT_MODEL).is_dir()
+    root.join(STT_MODEL).is_dir() && root.join(VAD_MODEL).is_file()
 }
 
 /// A model that can be downloaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelPackage {
-    /// Folder the model unpacks to.
-    pub folder: &'static str,
-    /// Path of the archive under the sherpa-onnx release downloads.
+    /// Folder (or single file) the model is installed as.
+    pub name: &'static str,
+    /// Path under the sherpa-onnx release downloads (or a complete address):
+    /// a `.tar.bz2` archive that unpacks to `name`, or the file itself.
     path: &'static str,
-    /// Download size in bytes (for progress before the server answers).
+    /// Download size in bytes.
     pub bytes: u64,
 }
 
 const DOWNLOAD_BASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
 
-/// Speech recognition, then the two voice models.
-pub const PACKAGES: [ModelPackage; 3] = [
+/// Everything the app uses: listening first, then the voices.
+pub const PACKAGES: [ModelPackage; 11] = [
     ModelPackage {
-        folder: DEFAULT_STT_MODEL,
-        path: "asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2",
-        bytes: 310_414_022,
+        name: DENOISER_MODEL,
+        path: "speech-enhancement-models/dpdfnet2_48khz_hr.onnx",
+        bytes: 10_596_848,
     },
     ModelPackage {
-        folder: "sherpa-onnx-pocket-tts-int8-2026-01-26",
+        name: VOICE_LOCK_ENROLL,
+        path: "https://github.com/arbazsiddiqui/voxlock/releases/download/sherpa-onnx-models/voxlock_enroll.onnx",
+        bytes: 12_476_014,
+    },
+    ModelPackage {
+        name: VOICE_LOCK_CHUNK,
+        path: "https://github.com/arbazsiddiqui/voxlock/releases/download/sherpa-onnx-models/voxlock_chunk_int8.onnx",
+        bytes: 66_608_910,
+    },
+    ModelPackage {
+        name: VAD_MODEL,
+        path: "asr-models/silero_vad.onnx",
+        bytes: 643_854,
+    },
+    ModelPackage {
+        name: STT_MODEL,
+        path: "asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
+        bytes: 482_440_461,
+    },
+    ModelPackage {
+        name: VERBATIM_MODEL,
+        path: "asr-models/sherpa-onnx-nemo-ctc-en-conformer-small.tar.bz2",
+        bytes: 76_482_338,
+    },
+    ModelPackage {
+        name: "sherpa-onnx-zipvoice-distill-zh-en-emilia",
+        path: "tts-models/sherpa-onnx-zipvoice-distill-zh-en-emilia.tar.bz2",
+        bytes: 634_815_977,
+    },
+    ModelPackage {
+        name: VOCODER_MODEL,
+        path: "vocoder-models/vocos_24khz.onnx",
+        bytes: 54_157_409,
+    },
+    ModelPackage {
+        name: ENGLISH_LEXICON,
+        path: "tts-models/lexicon-en-us.txt",
+        bytes: 6_305_773,
+    },
+    ModelPackage {
+        name: "sherpa-onnx-pocket-tts-int8-2026-01-26",
         path: "tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
         bytes: 98_337_865,
     },
     ModelPackage {
-        folder: "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
+        name: "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
         path: "tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2",
         bytes: 128_774_318,
     },
@@ -76,7 +135,7 @@ pub const PACKAGES: [ModelPackage; 3] = [
 pub fn missing_packages(root: &Path) -> Vec<ModelPackage> {
     PACKAGES
         .into_iter()
-        .filter(|package| !root.join(package.folder).is_dir())
+        .filter(|package| !root.join(package.name).exists())
         .collect()
 }
 
@@ -101,7 +160,7 @@ impl<R: Read, F: FnMut(u64)> Read for Progress<'_, R, F> {
 }
 
 /// Downloads and unpacks one model into `root`. `report` receives the
-/// number of bytes downloaded so far. The model folder only appears once
+/// number of bytes downloaded so far. The model only appears once
 /// it is complete, so an interrupted download leaves nothing half-done.
 pub fn download(
     package: &ModelPackage,
@@ -110,31 +169,46 @@ pub fn download(
     cancel: &AtomicBool,
 ) -> Result<()> {
     std::fs::create_dir_all(root).with_context(|| format!("cannot create {}", root.display()))?;
-    let url = format!("{DOWNLOAD_BASE}/{}", package.path);
+    let url = if package.path.starts_with("https://") {
+        package.path.to_string()
+    } else {
+        format!("{DOWNLOAD_BASE}/{}", package.path)
+    };
     let response = ureq::get(&url)
         .call()
-        .with_context(|| format!("could not download {}", package.folder))?;
+        .with_context(|| format!("could not download {}", package.name))?;
 
-    let partial = root.join(format!(".partial-{}", package.folder));
+    let partial = root.join(format!(".partial-{}", package.name));
     let _ = std::fs::remove_dir_all(&partial);
     std::fs::create_dir_all(&partial)?;
     let result = (|| {
-        let reader = Progress {
+        let mut reader = Progress {
             inner: response.into_reader(),
             done: 0,
             report,
             cancel,
         };
+        let unpacked = partial.join(package.name);
+        if !package.path.ends_with(".tar.bz2") {
+            let mut file = std::fs::File::create(&unpacked)?;
+            let written =
+                std::io::copy(&mut reader, &mut file).context("the download was interrupted")?;
+            file.sync_all()?;
+            if written != package.bytes {
+                bail!("the download of {} is incomplete", package.name);
+            }
+            return std::fs::rename(&unpacked, root.join(package.name))
+                .context("could not install the model");
+        }
         let mut archive = tar::Archive::new(bzip2::read::BzDecoder::new(reader));
         // `unpack` refuses entries that would land outside `partial`.
         archive
             .unpack(&partial)
             .context("the download was interrupted or damaged")?;
-        let unpacked = partial.join(package.folder);
         if !unpacked.is_dir() {
-            bail!("the download did not contain {}", package.folder);
+            bail!("the download did not contain {}", package.name);
         }
-        std::fs::rename(&unpacked, root.join(package.folder)).context("could not install the model")
+        std::fs::rename(&unpacked, root.join(package.name)).context("could not install the model")
     })();
     let _ = std::fs::remove_dir_all(&partial);
     if cancel.load(Ordering::Relaxed) {

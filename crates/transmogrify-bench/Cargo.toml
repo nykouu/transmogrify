@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 transmogrify-core = { path = "../transmogrify-core" }
 anyhow.workspace = true
+sherpa-onnx = "2.0"

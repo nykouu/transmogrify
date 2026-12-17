@@ -7,7 +7,9 @@ license.workspace = true
 
 [dependencies]
 transmogrify-core = { path = "../transmogrify-core" }
+transmogrify-plugins = { path = "../transmogrify-plugins" }
 anyhow.workspace = true
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 log.workspace = true
 env_logger = "0.11"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }

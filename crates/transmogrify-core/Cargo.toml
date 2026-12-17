@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+transmogrify-plugins = { path = "../transmogrify-plugins" }
 anyhow.workspace = true
 bzip2 = "0.4"
 log.workspace = true

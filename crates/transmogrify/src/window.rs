@@ -9,7 +9,8 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use transmogrify_core::audio::{AudioConfig, AudioEngine, LinkState, OutputSource};
-use transmogrify_core::models::{models_dir, stt_installed};
+use transmogrify_core::chain::ChainConfig;
+use transmogrify_core::models::{missing_packages, models_dir, stt_installed};
 use transmogrify_core::osc::{OscCommand, OscServer, OscStatus};
 use transmogrify_core::pipeline::{Pipeline, PipelineEvent, VoiceSelection};
 use transmogrify_core::presets::{Preset, PresetStore};
@@ -17,7 +18,9 @@ use transmogrify_core::settings::Settings;
 use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
 
 use crate::i18n::tr;
-use crate::{downloads, new_voice, preferences, presets_view, tour};
+use crate::processing_view::ProcessingView;
+use crate::tray::{Tray, TrayCommand, TrayState};
+use crate::{downloads, new_voice, preferences, presets_view, processing_view, tour};
 
 const RING_SIZE: i32 = 208;
 const AVATAR_SIZE: i32 = 144;
@@ -48,6 +51,13 @@ pub struct State {
     pub store: PresetStore,
     pub settings: RefCell<Settings>,
     pub osc: RefCell<Option<OscServer>>,
+    /// The microphone's filters and plugins.
+    pub processing: RefCell<ChainConfig>,
+    pub processing_view: ProcessingView,
+    /// While the noise gate is being set automatically: the stage, and the
+    /// loudest sound so far.
+    pub gate_probe: RefCell<Option<(u32, Rc<Cell<f32>>)>>,
+    tray: RefCell<Option<Tray>>,
     /// VRChat reports the user muted in game.
     game_muted: Cell<bool>,
     /// The virtual microphone carried sound at the last check.
@@ -67,6 +77,8 @@ pub struct State {
     previous_line: RefCell<String>,
     current_line: RefCell<String>,
     partial: RefCell<String>,
+    /// The user is in the middle of a phrase.
+    hearing: Cell<bool>,
     latency: Cell<Option<Duration>>,
     pub widgets: Widgets,
 }
@@ -113,11 +125,14 @@ impl State {
             },
             None => default_selection(),
         };
-        // Light mode: half the refinement steps for the built-in voices.
-        // (It makes little difference to cloned voices, so they keep
-        // their quality.)
-        if self.settings.borrow().light_mode && selection.model == VoiceModel::Supertonic {
-            selection.params.steps = Some(4);
+        // Light mode: half the refinement steps for the built-in voices,
+        // compressed weights for cloned ones.
+        if self.settings.borrow().light_mode {
+            match selection.model {
+                VoiceModel::Supertonic => selection.params.steps = Some(4),
+                VoiceModel::Zip => selection.params.light = true,
+                VoiceModel::Pocket => {}
+            }
         }
         selection
     }
@@ -130,7 +145,9 @@ pub fn reapply_voice(state: &State) {
     }
 }
 
-pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
+/// Builds the window without showing it. Also tells whether the user wants it
+/// hidden when the app starts at login.
+pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
     let provider = gtk::CssProvider::new();
     provider.load_from_string(CSS);
     if let Some(display) = gdk::Display::default() {
@@ -290,6 +307,8 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
         .child(&adw::Clamp::builder().maximum_size(640).child(&grid).build())
         .build();
 
+    let processing_view = ProcessingView::new();
+
     let stack = adw::ViewStack::new();
     stack.add_titled_with_icon(
         &voice_stack,
@@ -302,6 +321,12 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
         Some("presets"),
         &tr("Presets"),
         "view-grid-symbolic",
+    );
+    stack.add_titled_with_icon(
+        &processing_view.page,
+        Some("processing"),
+        &tr("Processing"),
+        "preferences-other-symbolic",
     );
 
     // ── Header bar ────────────────────────────────────────────────────────
@@ -346,12 +371,14 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
         .build();
     let header = adw::HeaderBar::builder().title_widget(&switcher).build();
     header.pack_start(&monitor);
+    header.pack_start(&mute);
     header.pack_end(&menu_button);
-    header.pack_end(&mute);
+    let switcher_bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&stack));
+    toolbar.add_bottom_bar(&switcher_bar);
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&toolbar));
 
@@ -359,7 +386,7 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
         .application(app)
         .title(tr("Transmogrify"))
         .icon_name(transmogrify_core::APP_ID)
-        .default_width(460)
+        .default_width(660)
         .default_height(760)
         .width_request(360)
         .height_request(520)
@@ -368,18 +395,35 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
         .hide_on_close(true)
         .build();
 
+    // The tabs move to the bottom when the header bar gets too narrow.
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        640.0,
+        adw::LengthUnit::Sp,
+    ));
+    narrow.add_setter(&switcher_bar, "reveal", Some(&true.to_value()));
+    let title = adw::WindowTitle::new(&tr("Transmogrify"), "");
+    narrow.add_setter(&header, "title-widget", Some(&title.to_value()));
+    window.add_breakpoint(narrow);
+
     // Keep the application alive while the window is hidden. The hold is
     // released when the application quits.
     std::mem::forget(app.hold());
 
     let store = PresetStore::open_default();
+    let settings = Settings::load();
+    let start_hidden = settings.start_hidden;
     let state = Rc::new(State {
         engine: RefCell::new(None),
         pipeline: RefCell::new(None),
         presets: RefCell::new(store.list()),
         active: RefCell::new(store.active()),
         store,
-        settings: RefCell::new(Settings::load()),
+        processing: RefCell::new(ChainConfig::load(settings.noise_suppression)),
+        processing_view,
+        gate_probe: RefCell::default(),
+        tray: RefCell::new(None),
+        settings: RefCell::new(settings),
         osc: RefCell::new(None),
         game_muted: Cell::new(false),
         speaking: Cell::new(false),
@@ -392,6 +436,7 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
         previous_line: RefCell::default(),
         current_line: RefCell::default(),
         partial: RefCell::default(),
+        hearing: Cell::new(false),
         latency: Cell::new(None),
         widgets: Widgets {
             window: window.clone(),
@@ -532,7 +577,7 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
         move || {
             // Stop the old workers before their audio queues go away.
             state.pipeline.replace(None);
-            match AudioEngine::start(audio_config(&state.settings.borrow())) {
+            match AudioEngine::start(audio_config(&state)) {
                 Ok(engine) => {
                     engine.set_muted(state.muted.get() || state.game_muted.get());
                     engine.set_monitoring(monitor.is_active());
@@ -564,7 +609,9 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
     });
     window.add_action(&restart_action);
     presets_view::rebuild(&state);
+    processing_view::connect(&state);
     start_osc(&state);
+    apply_tray(&state);
     if !state.settings.borrow().tour_done {
         // Wait until the window is on screen before showing the tour.
         glib::idle_add_local_once({
@@ -577,7 +624,9 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
     app.connect_shutdown({
         let state = state.clone();
         move |_| {
+            state.tray.replace(None);
             state.osc.replace(None);
+            state.processing.borrow().save();
             state.pipeline.replace(None);
             state.engine.replace(None);
         }
@@ -597,6 +646,8 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
                 refresh(&state);
             }
             handle_osc_commands(&state);
+            handle_tray(&state, app.upgrade().as_ref());
+            processing_view::tick(&state);
 
             let engine = state.engine.borrow();
             let Some(engine) = engine.as_ref() else {
@@ -633,7 +684,62 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
         }
     });
 
-    window
+    (window, start_hidden)
+}
+
+/// Shows or removes the tray icon, as set in Preferences.
+pub fn apply_tray(state: &State) {
+    if !state.settings.borrow().tray {
+        state.tray.replace(None);
+        return;
+    }
+    if state.tray.borrow().is_some() {
+        return;
+    }
+    match Tray::new(tray_state(state)) {
+        Ok(tray) => {
+            state.tray.replace(Some(tray));
+        }
+        Err(err) => {
+            log::warn!("no tray icon: {err}");
+            state.toast(&tr("The tray icon is not available on this desktop"));
+        }
+    }
+}
+
+fn tray_state(state: &State) -> TrayState {
+    TrayState {
+        muted: state.muted.get(),
+        voice: state.source.get() == OutputSource::Voice,
+        voice_name: state
+            .active_preset()
+            .map_or_else(|| tr("Default Voice"), |preset| preset.name),
+    }
+}
+
+/// Keeps the tray icon current and carries out what was clicked there.
+fn handle_tray(state: &State, app: Option<&adw::Application>) {
+    let mut commands = Vec::new();
+    if let Some(tray) = state.tray.borrow_mut().as_mut() {
+        tray.update(tray_state(state));
+        while let Some(command) = tray.poll() {
+            commands.push(command);
+        }
+    }
+    for command in commands {
+        match command {
+            TrayCommand::ShowWindow => state.widgets.window.present(),
+            TrayCommand::ToggleMute => set_muted(state, !state.muted.get()),
+            TrayCommand::ToggleVoice => {
+                let _ = WidgetExt::activate_action(&state.widgets.window, "win.toggle-voice", None);
+            }
+            TrayCommand::Quit => {
+                if let Some(app) = app {
+                    app.quit();
+                }
+            }
+        }
+    }
 }
 
 /// Starts speech recognition and the voice backend if the speech model is
@@ -654,9 +760,17 @@ fn start_pipeline(state: &State, engine: &AudioEngine) {
     };
     match Pipeline::start(io, &root, state.selection()) {
         Ok(pipeline) => {
+            pipeline.set_pause(state.settings.borrow().pause);
+            state.hearing.set(false);
             state.pipeline.replace(Some(pipeline));
             state.voice_status.set(VoiceStatus::Loading);
-            banner.set_revealed(false);
+            // Everything works, but an update may have brought better models.
+            let update = !missing_packages(&root).is_empty();
+            if update {
+                banner.set_title(&tr("New models are available"));
+                banner.set_button_label(Some(&tr("Download…")));
+            }
+            banner.set_revealed(update);
         }
         Err(err) => {
             log::error!("could not start the voice pipeline: {err:#}");
@@ -689,6 +803,7 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
                 PipelineEvent::Partial(text) => {
                     state.partial.replace(text);
                 }
+                PipelineEvent::Hearing(hearing) => state.hearing.set(hearing),
                 PipelineEvent::Committed(text) => {
                     osc_send(state, OscStatus::Transcript(text.clone()));
                     let finished = state.current_line.replace(text);
@@ -938,7 +1053,15 @@ pub fn refresh(state: &State) {
 
     widgets.previous.set_label(&state.previous_line.borrow());
     let current = glib::markup_escape_text(&state.current_line.borrow());
-    let partial = glib::markup_escape_text(&state.partial.borrow());
+    // Words appear once a phrase is recognized; until then, dots show that
+    // it is being heard.
+    let partial = state.partial.borrow();
+    let partial = if partial.is_empty() && state.hearing.get() {
+        "…"
+    } else {
+        partial.as_str()
+    };
+    let partial = glib::markup_escape_text(partial);
     let separator = if current.is_empty() || partial.is_empty() {
         ""
     } else {
@@ -974,25 +1097,26 @@ fn footer_text(state: &State, engine: &AudioEngine) -> String {
 
 /// Audio settings: the microphone chosen in Preferences, unless the
 /// `TRANSMOGRIFY_INPUT` environment variable names a PipeWire node.
-fn audio_config(settings: &Settings) -> AudioConfig {
+fn audio_config(state: &State) -> AudioConfig {
     AudioConfig {
         input_target: std::env::var("TRANSMOGRIFY_INPUT")
             .ok()
             .filter(|v| !v.is_empty())
-            .or_else(|| settings.input_device.clone()),
+            .or_else(|| state.settings.borrow().input_device.clone()),
+        processing: state.processing.borrow().clone(),
         ..AudioConfig::default()
     }
 }
 
 /// The voice used when no preset is active. The environment can change it:
-/// `TRANSMOGRIFY_VOICE` (`pocket` or `supertonic`), `TRANSMOGRIFY_SAMPLE`
-/// (a WAV file to clone, Pocket only) and `TRANSMOGRIFY_SPEAKER` (a speaker
+/// `TRANSMOGRIFY_VOICE` (`zipvoice`, `pocket` or `supertonic`), `TRANSMOGRIFY_SAMPLE`
+/// (a WAV file to clone) and `TRANSMOGRIFY_SPEAKER` (a speaker
 /// number, Supertonic only).
 pub fn default_selection() -> VoiceSelection {
     let model = std::env::var("TRANSMOGRIFY_VOICE")
         .ok()
         .and_then(|id| VoiceModel::from_id(&id))
-        .unwrap_or(VoiceModel::Pocket);
+        .unwrap_or(VoiceModel::Zip);
     let mut params = VoiceParams::default();
     if let Some(path) = std::env::var_os("TRANSMOGRIFY_SAMPLE").filter(|v| !v.is_empty()) {
         match ReferenceClip::read(std::path::Path::new(&path)) {
@@ -1020,7 +1144,7 @@ fn level_bar() -> gtk::LevelBar {
 
 /// Maps a linear peak (0.0 to 1.0) onto a meter position, using a decibel
 /// scale from -60 dB to 0 dB so quiet speech is still visible.
-fn meter_value(peak: f32) -> f64 {
+pub fn meter_value(peak: f32) -> f64 {
     if peak <= 0.000_01 {
         return 0.0;
     }
@@ -1029,7 +1153,7 @@ fn meter_value(peak: f32) -> f64 {
 }
 
 /// Meters jump up immediately and fall back smoothly.
-fn decay(previous: f64, current: f64) -> f64 {
+pub fn decay(previous: f64, current: f64) -> f64 {
     current.max(previous * 0.85)
 }
 

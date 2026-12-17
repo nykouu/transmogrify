@@ -10,8 +10,8 @@
 //!
 //! For every phrase the pipeline would speak it prints:
 //!
-//! - **wait**: how long after the last word the phrase was committed
-//!   (the pause detection or the hold-back of early commits),
+//! - **wait**: how long after the last word the phrase was recognized
+//!   (the pause that ends it, plus recognition if that takes longer),
 //! - **synth**: time spent in the voice backend,
 //! - **latency**: wait + synth, the delay a listener would notice,
 //! - **rtf**: synthesis time divided by the length of the audio produced
@@ -19,13 +19,19 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context as _, Result};
-use transmogrify_core::models::{models_dir, DEFAULT_STT_MODEL};
-use transmogrify_core::pipeline::Committer;
-use transmogrify_core::stt::{SherpaStreaming, SpeechToText};
-use transmogrify_core::tts::{ReferenceClip, VoiceBackend, VoiceModel, VoiceParams};
+use transmogrify_core::chain::{Chain, ChainCommand, ChainConfig, Levels, Recipe};
+use transmogrify_core::filters::FilterKind;
+use transmogrify_core::models::{models_dir, stt_installed, voice_installed};
+use transmogrify_core::reference;
+use transmogrify_core::stt::{PhraseListener, SpeechToText, Transcriber, DEFAULT_PAUSE_SECS};
+use transmogrify_core::tts::{
+    default_reference, ReferenceClip, VoiceBackend, VoiceModel, VoiceParams,
+};
+use transmogrify_core::SAMPLE_RATE;
 
 struct Options {
     clips: Vec<PathBuf>,
@@ -35,6 +41,9 @@ struct Options {
     voice: VoiceParams,
     voice_model: VoiceModel,
     threads: i32,
+    filters: ChainConfig,
+    pause: f32,
+    silent: bool,
 }
 
 const USAGE: &str = "\
@@ -44,12 +53,18 @@ Options:
   --models <dir>   Folder holding the models (default: the app's data folder)
   --csv <file>     Also write one row per phrase to a CSV file
   --save <dir>     Save each synthesized phrase as a WAV file to listen to
-  --voice <name>   Voice model: pocket (default) or supertonic
-  --sample <wav>   Voice sample to clone (pocket only)
+  --voice <name>   Voice model: zipvoice (default), pocket or supertonic
+  --sample <wav>   Voice sample to clone (zipvoice, pocket)
   --speaker <n>    Built-in speaker number (supertonic only, default 0)
   --speed <x>      Speaking rate (default 1.0)
   --steps <n>      Refinement steps; fewer is faster and rougher
   --threads <n>    Threads per model (default 2)
+  --filters <name> Microphone filters: off, normal, clean (default), noisy,
+                   people or broadcast
+  --keep-voice <wav>  Whose voice Voice Lock keeps (after --filters people)
+  --pause <s>      Silence that ends a phrase (default 0.6)
+  --light          Faster, rougher voice
+  --no-voice       Only recognize, do not speak
 ";
 
 fn parse_args() -> Result<Options> {
@@ -59,8 +74,11 @@ fn parse_args() -> Result<Options> {
         csv: None,
         save: None,
         voice: VoiceParams::default(),
-        voice_model: VoiceModel::Pocket,
+        voice_model: VoiceModel::Zip,
         threads: 2,
+        filters: ChainConfig::default(),
+        pause: DEFAULT_PAUSE_SECS,
+        silent: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -80,7 +98,7 @@ fn parse_args() -> Result<Options> {
             }
             "--sample" => {
                 let path = PathBuf::from(value("--sample")?);
-                options.voice.reference = Some(std::sync::Arc::new(ReferenceClip::read(&path)?));
+                options.voice.reference = Some(Arc::new(ReferenceClip::read(&path)?));
             }
             "--speaker" => {
                 options.voice.speaker = value("--speaker")?.parse().context("--speaker")?
@@ -88,6 +106,34 @@ fn parse_args() -> Result<Options> {
             "--steps" => options.voice.steps = Some(value("--steps")?.parse().context("--steps")?),
             "--speed" => options.voice.speed = value("--speed")?.parse().context("--speed")?,
             "--threads" => options.threads = value("--threads")?.parse().context("--threads")?,
+            "--filters" => {
+                options.filters = match value("--filters")?.as_str() {
+                    "off" => ChainConfig {
+                        enabled: false,
+                        stages: Vec::new(),
+                    },
+                    "normal" => {
+                        let mut config = Recipe::Clean.build();
+                        let kind = FilterKind::NoiseSuppression;
+                        kind.set(&mut config.stages[0].params, "level", 0.0);
+                        config
+                    }
+                    "clean" => Recipe::Clean.build(),
+                    "noisy" => Recipe::Noisy.build(),
+                    "people" => Recipe::Company.build(),
+                    "broadcast" => Recipe::Broadcast.build(),
+                    other => bail!("unknown filters {other}"),
+                }
+            }
+            "--keep-voice" => {
+                let path = PathBuf::from(value("--keep-voice")?);
+                for stage in &mut options.filters.stages {
+                    stage.sample = Some(path.clone());
+                }
+            }
+            "--pause" => options.pause = value("--pause")?.parse().context("--pause")?,
+            "--light" => options.voice.light = true,
+            "--no-voice" => options.silent = true,
             other if other.starts_with('-') => bail!("unknown option {other}\n\n{USAGE}"),
             clip => options.clips.push(clip.into()),
         }
@@ -120,28 +166,41 @@ impl PhraseRow {
 }
 
 fn main() -> Result<()> {
-    let options = parse_args()?;
-    let stt_dir = options.models.join(DEFAULT_STT_MODEL);
-    let voice_dir = options.models.join(options.voice_model.folder());
-    for dir in [&stt_dir, &voice_dir] {
-        if !dir.is_dir() {
-            bail!(
-                "model not found: {} (run scripts/fetch-models.sh)",
-                dir.display()
-            );
-        }
+    let mut options = parse_args()?;
+    if !stt_installed(&options.models) || !voice_installed(&options.models, options.voice_model) {
+        bail!(
+            "models missing in {} (run scripts/fetch-models.sh)",
+            options.models.display()
+        );
     }
 
     let started = Instant::now();
-    let mut stt = SherpaStreaming::load(&stt_dir, options.threads)?;
-    let mut voice = options.voice_model.load(&voice_dir, options.threads)?;
+    let transcriber = Arc::new(Transcriber::load(&options.models, options.threads)?);
+    let mut voice =
+        options
+            .voice_model
+            .load(&options.models, options.threads, options.voice.light)?;
     println!(
-        "models loaded in {:.1} s ({} voice with {} built-in speakers, {} threads each)\n",
+        "models loaded in {:.1} s ({} voice with {} built-in speakers, {} threads each)",
         started.elapsed().as_secs_f64(),
         options.voice_model.id(),
         voice.capabilities().speakers,
         options.threads
     );
+    if options.voice_model.needs_transcript() && !options.silent {
+        let clip = match options.voice.reference.take() {
+            Some(clip) => clip,
+            None => Arc::new(default_reference(&options.models)?),
+        };
+        let ready = reference::prepare(&clip, &options.models, &transcriber)?;
+        println!(
+            "voice sample: {:.1} s used, “{}”",
+            ready.samples.len() as f32 / ready.sample_rate as f32,
+            ready.text.as_deref().unwrap_or_default()
+        );
+        options.voice.reference = Some(Arc::new(ready));
+    }
+    println!();
 
     let mut rows = Vec::new();
     for clip in &options.clips {
@@ -151,31 +210,52 @@ fn main() -> Result<()> {
             .to_string_lossy()
             .into_owned();
         let wave = transmogrify_core::wav::read(clip)?;
-        let rate = wave.sample_rate;
-        // A second of silence at the end lets the recognizer hear the final pause.
-        let mut samples = wave.samples.clone();
-        samples.extend(std::iter::repeat_n(0.0, rate as usize));
         let clip_secs = f64::from(wave.seconds());
+        // The microphone path runs at the pipeline's rate.
+        let mut samples = resample(&wave.samples, wave.sample_rate)?;
+        // Silence at the end lets the recognizer hear the final pause.
+        samples.extend(std::iter::repeat_n(
+            0.0,
+            ((options.pause + 0.6) * SAMPLE_RATE as f32) as usize,
+        ));
 
-        let mut committer = Committer::default();
-        let mut listen_secs = 0.0;
+        let (events, _events) = std::sync::mpsc::channel();
+        let mut chain = Chain::new(&options.models, events, Levels::default());
+        chain.command(ChainCommand::Configure(options.filters.clone()));
+        while !chain.settled() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut stt = PhraseListener::load(&options.models, transcriber.clone())?;
+        stt.set_pause(options.pause);
+        let (mut clean_secs, mut listen_secs) = (0.0, 0.0);
         let first_row = rows.len();
         // 20 ms chunks, as the live pipeline feeds them.
-        for chunk in samples.chunks(rate as usize / 50) {
+        let mut phrases = Vec::new();
+        for chunk in samples.chunks(SAMPLE_RATE as usize / 50) {
             let t = Instant::now();
-            let hypothesis = stt.accept(rate, chunk);
-            listen_secs += t.elapsed().as_secs_f64();
-            let Some(hypothesis) = hypothesis else {
-                continue;
-            };
-            let Some(text) = committer.update(&hypothesis) else {
-                continue;
-            };
-
+            let cleaned = chain.process(chunk);
+            clean_secs += t.elapsed().as_secs_f64();
             let t = Instant::now();
-            let audio = voice.synthesize(&text, &options.voice)?;
+            let heard = stt.accept(SAMPLE_RATE, &cleaned);
+            let took = t.elapsed().as_secs_f64();
+            listen_secs += took;
+            phrases.extend(
+                heard
+                    .into_iter()
+                    .filter(|h| h.is_final && !h.text.is_empty())
+                    .map(|h| (h, took)),
+            );
+        }
+        for (hypothesis, took) in phrases {
+            let text = hypothesis.text;
+            let t = Instant::now();
+            let audio = if options.silent {
+                Vec::new()
+            } else {
+                voice.synthesize(&text, &options.voice)?
+            };
             let synth_ms = t.elapsed().as_secs_f64() * 1000.0;
-            if let Some(dir) = &options.save {
+            if let (Some(dir), false) = (&options.save, options.silent) {
                 std::fs::create_dir_all(dir)
                     .with_context(|| format!("cannot create {}", dir.display()))?;
                 let stem = clip.file_stem().unwrap_or_default().to_string_lossy();
@@ -185,14 +265,15 @@ fn main() -> Result<()> {
             rows.push(PhraseRow {
                 clip: name.clone(),
                 text,
-                wait_ms: f64::from(hypothesis.seconds_since_last_word) * 1000.0,
+                wait_ms: (f64::from(hypothesis.seconds_since_last_word) + took) * 1000.0,
                 synth_ms,
                 speech_ms: audio.len() as f64 / f64::from(voice.sample_rate()) * 1000.0,
             });
         }
 
         println!(
-            "{name}: {clip_secs:.1} s of audio, recognition took {listen_secs:.2} s (rtf {:.2})",
+            "{name}: {clip_secs:.1} s of audio, cleaning rtf {:.2}, recognition rtf {:.2}",
+            clean_secs / clip_secs.max(0.001),
             listen_secs / clip_secs.max(0.001)
         );
         for row in &rows[first_row..] {
@@ -240,4 +321,14 @@ fn main() -> Result<()> {
         println!("wrote {}", path.display());
     }
     Ok(())
+}
+
+/// Converts a clip to the pipeline's sample rate.
+fn resample(samples: &[f32], from: u32) -> Result<Vec<f32>> {
+    if from == SAMPLE_RATE {
+        return Ok(samples.to_vec());
+    }
+    let resampler = sherpa_onnx::LinearResampler::create(from as i32, SAMPLE_RATE as i32)
+        .context("could not convert the clip")?;
+    Ok(resampler.resample(samples, true))
 }
