@@ -24,6 +24,12 @@ case " $ID ${ID_LIKE:-} " in
         dnf install -y "$DIR"/*.rpm
         dnf install -y lv2-zam-plugins || dnf install -y lsp-plugins-lv2 ;;
     *" suse "*|*" opensuse "*)
+        # openSUSE's download server often times out; it recovers in minutes.
+        for try in 1 2 3 4 5 6; do
+            zypper --non-interactive refresh && break
+            echo "try $try failed; waiting"
+            sleep 90
+        done
         zypper --non-interactive --no-gpg-checks install --force-resolution --allow-unsigned-rpm "$DIR"/*.rpm
         # (names change here, so take the first that exists)
         for p in zam-plugins lsp-plugins lv2-lsp-plugins mda-lv2 lv2-mda-plugins lv2-swh-plugins lv2-calf calf x42-plugins eq10q; do

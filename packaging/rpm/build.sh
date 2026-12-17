@@ -20,6 +20,12 @@ if [ "${1:-}" = deps ]; then
         dnf install -y rpm-build git 'dnf-command(builddep)'
         dnf builddep -y "$SPEC"
     else
+        # openSUSE's download server often times out; it recovers in minutes.
+        for try in 1 2 3 4 5 6; do
+            zypper --non-interactive refresh && break
+            echo "try $try failed; waiting"
+            sleep 90
+        done
         zypper --non-interactive install --force-resolution rpm-build git
         # One capability a line ("pkgconfig(gtk4) >= 4.22.1"), as zypper takes them.
         rpmspec -q --buildrequires "$SPEC" | tr '\n' '\0' | xargs -0 zypper --non-interactive install --force-resolution
