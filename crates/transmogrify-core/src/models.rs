@@ -69,6 +69,8 @@ pub struct ModelPackage {
     /// Path under the sherpa-onnx release downloads (or a complete address):
     /// a `.tar.bz2` archive that unpacks to `name`, or the file itself.
     path: &'static str,
+    /// What arrives must have this checksum, if there is one.
+    sha256: Option<&'static str>,
     /// Download size in bytes; near enough to show how far along it is.
     pub bytes: u64,
 }
@@ -80,56 +82,67 @@ pub const PACKAGES: [ModelPackage; 11] = [
     ModelPackage {
         name: DENOISER_MODEL,
         path: "speech-enhancement-models/dpdfnet2_48khz_hr.onnx",
+        sha256: None,
         bytes: 10_596_848,
     },
     ModelPackage {
         name: VOICE_LOCK_ENROLL,
         path: "https://github.com/arbazsiddiqui/voxlock/releases/download/sherpa-onnx-models/voxlock_enroll.onnx",
+        sha256: None,
         bytes: 12_476_014,
     },
     ModelPackage {
         name: VOICE_LOCK_CHUNK,
         path: "https://github.com/arbazsiddiqui/voxlock/releases/download/sherpa-onnx-models/voxlock_chunk_int8.onnx",
+        sha256: None,
         bytes: 66_608_910,
     },
     ModelPackage {
         name: VAD_MODEL,
         path: "asr-models/silero_vad.onnx",
+        sha256: None,
         bytes: 643_854,
     },
     ModelPackage {
         name: STT_MODEL,
         path: "asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
+        sha256: None,
         bytes: 482_440_461,
     },
     ModelPackage {
         name: VERBATIM_MODEL,
         path: "asr-models/sherpa-onnx-nemo-ctc-en-conformer-small.tar.bz2",
+        sha256: None,
         bytes: 76_482_338,
     },
     ModelPackage {
         name: "sherpa-onnx-zipvoice-distill-zh-en-emilia",
         path: "tts-models/sherpa-onnx-zipvoice-distill-zh-en-emilia.tar.bz2",
+        sha256: None,
         bytes: 634_815_977,
     },
     ModelPackage {
         name: VOCODER_MODEL,
         path: "vocoder-models/vocos_24khz.onnx",
+        sha256: None,
         bytes: 54_157_409,
     },
     ModelPackage {
         name: ENGLISH_LEXICON,
         path: "tts-models/lexicon-en-us.txt",
+        sha256: None,
         bytes: 6_305_773,
     },
     ModelPackage {
         name: "sherpa-onnx-pocket-tts-int8-2026-01-26",
         path: "tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
+        sha256: None,
         bytes: 98_337_865,
     },
     ModelPackage {
         name: "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
         path: "tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2",
+        sha256: None,
         bytes: 128_774_318,
     },
 ];
@@ -139,14 +152,47 @@ const QWEN_PACKAGES: [ModelPackage; 2] = [
     ModelPackage {
         name: crate::qwen::CODEC,
         path: "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-tokenizer-12hz-Q8_0.gguf",
+        sha256: None,
         bytes: 291_200_000,
     },
     ModelPackage {
         name: crate::qwen::TALKER,
         path: "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-talker-1.7b-base-Q8_0.gguf",
+        sha256: None,
         bytes: 2_100_000_000,
     },
 ];
+
+/// What all RVC voices need: the same models as RVC itself, and ONNX Runtime
+/// for graphics cards (Microsoft's own build, MIT licence).
+const RVC_PACKAGES: [ModelPackage; 3] = [
+    ModelPackage {
+        name: crate::rvc::RUNTIME,
+        path: "https://files.pythonhosted.org/packages/7a/4e/782b2457b863e1748866b82d918323e61c2d0108a01906a278e7a86a3a55/onnxruntime_webgpu-1.27.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+        sha256: Some("3eb30b487d2b428d2e5c1ac538177ab6336cce9b204197135dc5a16753b0258e"),
+        bytes: 25_163_821,
+    },
+    ModelPackage {
+        name: crate::rvc::RMVPE,
+        path: "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/e6d0c1a17da07c33557852f9dfa2bd44cc75737d/rmvpe.pt",
+        sha256: Some("6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193"),
+        bytes: 181_184_272,
+    },
+    ModelPackage {
+        name: crate::rvc::HUBERT,
+        path: "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/e6d0c1a17da07c33557852f9dfa2bd44cc75737d/hubert_base/pytorch_model.bin",
+        sha256: Some("cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5"),
+        bytes: 189_206_711,
+    },
+];
+
+/// The parts of RVC that are not installed under `root` yet.
+pub fn missing_rvc_packages(root: &Path) -> Vec<ModelPackage> {
+    RVC_PACKAGES
+        .into_iter()
+        .filter(|package| !root.join(package.name).is_file())
+        .collect()
+}
 
 /// The parts of Qwen3-TTS that are not installed under `root` yet.
 pub fn missing_qwen_packages(root: &Path) -> Vec<ModelPackage> {
@@ -234,8 +280,17 @@ pub fn download(
             let written =
                 std::io::copy(&mut reader, &mut file).context("the download was interrupted")?;
             file.sync_all()?;
+            drop(file);
             if written != expected {
                 bail!("the download of {} is incomplete", package.name);
+            }
+            if let Some(expected) = package.sha256 {
+                if checksum(&unpacked)? != expected {
+                    bail!("the download of {} is damaged", package.name);
+                }
+            }
+            if package.path.ends_with(".whl") {
+                take_library(&unpacked)?;
             }
             return std::fs::rename(&unpacked, root.join(package.name))
                 .context("could not install the model");
@@ -255,6 +310,34 @@ pub fn download(
         bail!("cancelled");
     }
     result
+}
+
+fn checksum(path: &Path) -> Result<String> {
+    use sha2::Digest as _;
+    let mut digest = sha2::Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut digest)?;
+    Ok(digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Replaces a Python package (a zip archive) with the ONNX Runtime library
+/// inside.
+fn take_library(package: &Path) -> Result<()> {
+    let library = package.with_extension("part");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(package)?)?;
+    let name = archive
+        .file_names()
+        .find(|name| name.starts_with("onnxruntime/capi/libonnxruntime.so"))
+        .ok_or_else(|| anyhow!("the download did not contain ONNX Runtime"))?
+        .to_string();
+    let mut file = std::fs::File::create(&library)?;
+    std::io::copy(&mut archive.by_name(&name)?, &mut file)?;
+    file.sync_all()?;
+    std::fs::rename(&library, package)?;
+    Ok(())
 }
 
 /// Finds a model file in `dir` whose name starts with `prefix` and ends with
@@ -293,4 +376,35 @@ pub(crate) fn required(dir: &Path, name: &str) -> Result<String> {
         return Err(anyhow!("missing model file: {}", path.display()));
     }
     Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_library_is_taken_out_of_its_package() {
+        use std::io::Write as _;
+        let package = std::env::temp_dir().join(format!("transmogrify-{}.whl", std::process::id()));
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&package).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for name in [
+            "onnxruntime/capi/libonnxruntime_providers_shared.so",
+            "onnxruntime/capi/libonnxruntime.so.1.27.0",
+        ] {
+            archive.start_file(name, options).unwrap();
+            archive.write_all(name.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+        take_library(&package).unwrap();
+        let library = std::fs::read(&package).unwrap();
+        assert_eq!(library, b"onnxruntime/capi/libonnxruntime.so.1.27.0");
+        std::fs::write(&package, "abc").unwrap();
+        assert_eq!(
+            checksum(&package).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(take_library(&package).is_err());
+        let _ = std::fs::remove_file(package);
+    }
 }

@@ -25,6 +25,7 @@ use anyhow::{bail, Context as _, Result};
 use sherpa_onnx::LinearResampler;
 
 use crate::audio::PipelineIo;
+use crate::live::{self, LiveVoice};
 use crate::models::{stt_installed, voice_installed};
 use crate::reference;
 use crate::stt::{PhraseListener, SpeechToText, Transcriber, DEFAULT_PAUSE_SECS};
@@ -65,6 +66,8 @@ pub enum PipelineEvent {
         /// Part of that time spent in the voice backend.
         synthesis: Duration,
     },
+    /// How long a live voice takes from the microphone to the listener.
+    Delay(Duration),
     /// A preview finished; the audio is mono at the pipeline sample rate
     /// and is meant for the user's own speakers.
     Preview(Vec<f32>),
@@ -128,6 +131,8 @@ pub struct Pipeline {
     /// The workers give their queue ends back when they stop.
     listen: Option<JoinHandle<rtrb::Consumer<f32>>>,
     speak: Option<JoinHandle<rtrb::Producer<f32>>>,
+    /// Instead of the two, for a voice that changes speech directly.
+    live: Option<(JoinHandle<PipelineIo>, mpsc::Sender<LiveVoice>)>,
     events: mpsc::Receiver<PipelineEvent>,
     jobs: mpsc::Sender<Job>,
 }
@@ -211,9 +216,50 @@ impl Pipeline {
             pause_ms,
             listen: Some(listen),
             speak: Some(speak),
+            live: None,
             events,
             jobs,
         })
+    }
+
+    /// Starts with a voice that changes speech while it is spoken. Neither
+    /// speech recognition nor any other voice is loaded.
+    pub fn start_live(io: PipelineIo, models_root: &Path, voice: LiveVoice) -> Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let speaking = Arc::new(AtomicBool::new(false));
+        let (events_tx, events) = mpsc::channel();
+        let (voices, voices_rx) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("transmogrify-live".into())
+            .spawn({
+                let (stop, speaking) = (stop.clone(), speaking.clone());
+                let root = models_root.to_path_buf();
+                move || live::run(&root, voice, io, &stop, &speaking, &events_tx, &voices_rx)
+            })
+            .context("could not start the live voice")?;
+        Ok(Self {
+            stop,
+            speaking,
+            pause_ms: Arc::default(),
+            listen: None,
+            speak: None,
+            live: Some((thread, voices)),
+            events,
+            // Nobody listens; there are no words to speak.
+            jobs: mpsc::channel().0,
+        })
+    }
+
+    /// Whether this changes speech directly; see [`Pipeline::start_live`].
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// Like [`Pipeline::set_voice`], for a pipeline that is live.
+    pub fn set_live_voice(&self, voice: LiveVoice) {
+        if let Some((_, voices)) = &self.live {
+            let _ = voices.send(voice);
+        }
     }
 
     /// Turns listening and speaking on or off. While off (the real voice is
@@ -266,6 +312,9 @@ impl Pipeline {
     /// another pipeline. Waits for a model that is being loaded.
     pub fn finish(&mut self) -> Option<PipelineIo> {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some((thread, _)) = self.live.take() {
+            return thread.join().ok();
+        }
         let mic = self.listen.take().and_then(|thread| thread.join().ok());
         let voice = self.speak.take().and_then(|thread| thread.join().ok());
         Some(PipelineIo {

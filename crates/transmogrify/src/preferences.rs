@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use transmogrify_core::audio::list_inputs;
-use transmogrify_core::models::{missing_qwen_packages, models_dir};
+use transmogrify_core::models::{missing_qwen_packages, missing_rvc_packages, models_dir};
 use transmogrify_core::qwen;
 
 use crate::autostart;
@@ -153,29 +153,47 @@ fn graphics_group(dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
         })
         .build();
     if included && !missing.is_empty() {
-        let download = gtk::Button::builder()
-            .label(tr("Download…"))
-            .valign(gtk::Align::Center)
-            .build();
-        download.connect_clicked({
-            let dialog = dialog.downgrade();
-            move |button| {
-                let window = button.root().and_downcast::<gtk::Window>();
-                if let Some(dialog) = dialog.upgrade() {
-                    dialog.close();
-                }
-                if let Some(window) = window {
-                    let _ = WidgetExt::activate_action(&window, "win.download-qwen", None);
-                }
-            }
-        });
-        row.add_suffix(&download);
+        row.add_suffix(&download_button(dialog, "win.download-qwen"));
+    }
+    let missing = !missing_rvc_packages(&models_dir()).is_empty();
+    let rvc_row = adw::ActionRow::builder()
+        .title(tr("RVC"))
+        .subtitle(if missing {
+            tr("Voices that change yours while you speak. Needs a graphics card")
+        } else {
+            tr("Installed. Add RVC voices in Presets")
+        })
+        .build();
+    if missing {
+        rvc_row.add_suffix(&download_button(dialog, "win.download-rvc"));
     }
     let group = adw::PreferencesGroup::builder()
         .title(tr("Graphics Card"))
         .build();
     group.add(&row);
+    group.add(&rvc_row);
     group
+}
+
+/// Closes Preferences and offers a download.
+fn download_button(dialog: &adw::PreferencesDialog, action: &'static str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .label(tr("Download…"))
+        .valign(gtk::Align::Center)
+        .build();
+    button.connect_clicked({
+        let dialog = dialog.downgrade();
+        move |button| {
+            let window = button.root().and_downcast::<gtk::Window>();
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
+            }
+            if let Some(window) = window {
+                let _ = WidgetExt::activate_action(&window, action, None);
+            }
+        }
+    });
+    button
 }
 
 /// The silence that ends a phrase.

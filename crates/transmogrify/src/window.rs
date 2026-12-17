@@ -11,6 +11,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use transmogrify_core::audio::{AudioConfig, AudioEngine, LinkState, OutputSource};
 use transmogrify_core::chain::ChainConfig;
+use transmogrify_core::live::LiveVoice;
 use transmogrify_core::microphone;
 use transmogrify_core::models::{
     missing_filter_packages, missing_packages, models_dir, stt_installed,
@@ -18,6 +19,7 @@ use transmogrify_core::models::{
 use transmogrify_core::osc::{OscCommand, OscServer, OscStatus};
 use transmogrify_core::pipeline::{Pipeline, PipelineEvent, VoiceSelection};
 use transmogrify_core::presets::{ActiveVoice, CloneEngine, Preset, PresetStore};
+use transmogrify_core::rvc;
 use transmogrify_core::settings::Settings;
 use transmogrify_core::sounds::Soundboard;
 use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
@@ -174,13 +176,31 @@ impl State {
         }
         selection
     }
+
+    /// The active voice, if it changes speech while it is spoken.
+    pub fn live_voice(&self) -> Option<LiveVoice> {
+        self.store.live_voice(&self.active_preset()?)
+    }
 }
 
 /// Re-applies the active voice after a setting that affects it changed.
 pub fn reapply_voice(state: &State) {
     if let Some(pipeline) = state.pipeline.borrow().as_ref() {
-        pipeline.set_voice(state.selection());
+        set_voice(state, pipeline);
     }
+}
+
+/// Switches a running pipeline to the active voice, if it is of that kind.
+fn set_voice(state: &State, pipeline: &Pipeline) -> bool {
+    let voice = state.live_voice();
+    if voice.is_some() != pipeline.is_live() {
+        return false;
+    }
+    match voice {
+        Some(voice) => pipeline.set_live_voice(voice),
+        None => pipeline.set_voice(state.selection()),
+    }
+    true
 }
 
 /// Builds the window without showing it. Also tells whether the user wants it
@@ -598,6 +618,12 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         move |_, _| downloads::present(&state, Wanted::Qwen)
     });
     window.add_action(&qwen_action);
+    let rvc_action = gio::SimpleAction::new("download-rvc", None);
+    rvc_action.connect_activate({
+        let state = state.clone();
+        move |_, _| downloads::present(&state, Wanted::Rvc)
+    });
+    window.add_action(&rvc_action);
 
     let tour_action = gio::SimpleAction::new("tour", None);
     tour_action.connect_activate({
@@ -882,8 +908,17 @@ fn start_pipeline(state: &State, engine: &AudioEngine) {
         return;
     }
     state.voice_status.set(VoiceStatus::Unavailable);
+    let live = state.live_voice();
+    engine.set_live(live.is_some());
     banner.set_action_name(Some("win.download-models"));
-    if !stt_installed(&root) {
+    if live.is_some() && !rvc::installed(&root) {
+        banner.set_title(&tr("RVC voices need a download"));
+        banner.set_button_label(Some(&tr("Download…")));
+        banner.set_action_name(Some("win.download-rvc"));
+        banner.set_revealed(true);
+        return;
+    }
+    if live.is_none() && !stt_installed(&root) {
         log::warn!("voice unavailable: no speech model in {}", root.display());
         banner.set_title(&tr("Voice models are not installed yet"));
         banner.set_button_label(Some(&tr("Download…")));
@@ -897,7 +932,12 @@ fn start_pipeline(state: &State, engine: &AudioEngine) {
         banner.set_revealed(false);
         return;
     };
-    match Pipeline::start(io, &root, state.selection()) {
+    let is_live = live.is_some();
+    let started = match live {
+        Some(voice) => Pipeline::start_live(io, &root, voice),
+        None => Pipeline::start(io, &root, state.selection()),
+    };
+    match started {
         Ok(pipeline) => {
             pipeline.set_pause(state.settings.borrow().pause);
             pipeline.set_speaking(state.source.get() == OutputSource::Voice);
@@ -905,7 +945,7 @@ fn start_pipeline(state: &State, engine: &AudioEngine) {
             state.pipeline.replace(Some(pipeline));
             state.voice_status.set(VoiceStatus::Loading);
             // Everything works, but an update may have brought better models.
-            let update = !missing_packages(&root).is_empty();
+            let update = !is_live && !missing_packages(&root).is_empty();
             if update {
                 banner.set_title(&tr("New models are available"));
                 banner.set_button_label(Some(&tr("Download…")));
@@ -926,6 +966,10 @@ fn stop_unneeded(state: &State) {
     if !state.active.borrow().is_none() || state.previewing.get() {
         return;
     }
+    stop_pipeline(state);
+}
+
+fn stop_pipeline(state: &State) {
     state.start_pending.set(false);
     if let Some(pipeline) = state.pipeline.take() {
         if let Some(engine) = state.engine.borrow().as_ref() {
@@ -963,11 +1007,12 @@ pub fn preview(state: &State, text: &str, selection: VoiceSelection) -> bool {
         }
     }
     match state.pipeline.borrow().as_ref() {
-        Some(pipeline) => {
+        // A live voice has nothing that reads text.
+        Some(pipeline) if !pipeline.is_live() => {
             pipeline.preview(text, selection);
             true
         }
-        None => false,
+        _ => false,
     }
 }
 
@@ -997,9 +1042,11 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
                         state.voice_status.set(VoiceStatus::Unavailable);
                     }
                     lost_voice = true;
-                    state.toast(&tr(
-                        "This voice’s model is not installed. Download it from the menu",
-                    ));
+                    state.toast(&if pipeline.is_live() {
+                        tr("This voice could not be used on the graphics card")
+                    } else {
+                        tr("This voice’s model is not installed. Download it from the menu")
+                    });
                 }
                 PipelineEvent::GraphicsFailed(message) => {
                     log::warn!("the graphics card cannot speak: {message}");
@@ -1018,6 +1065,7 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
                     state.partial.borrow_mut().clear();
                 }
                 PipelineEvent::Spoke { latency, .. } => state.latency.set(Some(latency)),
+                PipelineEvent::Delay(delay) => state.latency.set(Some(delay)),
                 PipelineEvent::Preview(samples) => {
                     if let Some(engine) = state.engine.borrow().as_ref() {
                         engine.play_preview(&samples);
@@ -1241,6 +1289,10 @@ pub fn say(state: &State, text: &str) {
         state.toast(&tr("Choose a voice in Presets to speak text"));
         return;
     }
+    if state.live_voice().is_some() {
+        state.toast(&tr("This voice changes what you say, and cannot read text"));
+        return;
+    }
     if let Some(pipeline) = state.pipeline.borrow().as_ref() {
         pipeline.say(text);
         state
@@ -1285,12 +1337,14 @@ pub fn activate_voice(state: &State, voice: ActiveVoice) {
         let running = match state.pipeline.borrow().as_ref() {
             Some(pipeline) => {
                 state.voice_status.set(VoiceStatus::Loading);
-                pipeline.set_voice(state.selection());
-                true
+                set_voice(state, pipeline)
             }
             None => false,
         };
+        state.latency.set(None);
         if !running {
+            // One kind of voice makes room for the other.
+            stop_pipeline(state);
             if let Some(engine) = state.engine.borrow().as_ref() {
                 start_pipeline(state, engine);
             }
@@ -1353,7 +1407,8 @@ pub fn refresh(state: &State) {
     widgets
         .toggle
         .set_sensitive(off || status == VoiceStatus::Ready || voice_live);
-    widgets.say_box.set_visible(!off);
+    let live = preset.as_ref().is_some_and(Preset::is_live);
+    widgets.say_box.set_visible(!off && !live);
     widgets.say_box.set_sensitive(status == VoiceStatus::Ready);
 
     widgets.previous.set_label(&state.previous_line.borrow());
@@ -1389,7 +1444,7 @@ fn footer_text(state: &State, engine: &AudioEngine) -> String {
         (OutputSource::Voice, Some(latency)) => {
             // Translators: {} is a number of milliseconds.
             let text = tr("Latency {} ms").replace("{}", &latency.as_millis().to_string());
-            if state.settings.borrow().light_mode {
+            if state.settings.borrow().light_mode && state.live_voice().is_none() {
                 format!("{text} • {}", tr("Light"))
             } else {
                 text

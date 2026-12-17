@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 
+use crate::pipes::{get_number, get_sound, get_text, put_number, put_sound, put_text, take_stdout};
 use crate::qwen::Qwen;
 use crate::tts::{ReferenceClip, VoiceBackend, VoiceCaps, VoiceParams};
 
@@ -25,8 +26,6 @@ const ARGUMENT: &str = "--qwen-host";
 const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longest silence of the host while it speaks.
 const SPEAK_TIMEOUT: Duration = Duration::from_secs(20);
-/// Nothing sent is nearly this long; larger lengths are garbage.
-const MAX_LENGTH: usize = 64 * 1024 * 1024;
 
 /// What the host is asked to do.
 #[derive(Debug, PartialEq)]
@@ -51,47 +50,6 @@ enum Request {
 enum Reply {
     Sound(Vec<f32>),
     Done(Result<(), String>),
-}
-
-fn put_number(out: &mut impl Write, number: u32) -> io::Result<()> {
-    out.write_all(&number.to_le_bytes())
-}
-
-fn put_text(out: &mut impl Write, text: &str) -> io::Result<()> {
-    put_number(out, text.len() as u32)?;
-    out.write_all(text.as_bytes())
-}
-
-fn put_sound(out: &mut impl Write, samples: &[f32]) -> io::Result<()> {
-    put_number(out, samples.len() as u32)?;
-    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-    out.write_all(&bytes)
-}
-
-fn get_number(input: &mut impl Read) -> io::Result<u32> {
-    let mut bytes = [0; 4];
-    input.read_exact(&mut bytes)?;
-    Ok(u32::from_le_bytes(bytes))
-}
-
-fn get_bytes(input: &mut impl Read, unit: usize) -> io::Result<Vec<u8>> {
-    let length = get_number(input)? as usize * unit;
-    if length > MAX_LENGTH {
-        return Err(io::Error::other("impossible length"));
-    }
-    let mut bytes = vec![0; length];
-    input.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn get_text(input: &mut impl Read) -> io::Result<String> {
-    Ok(String::from_utf8_lossy(&get_bytes(input, 1)?).into_owned())
-}
-
-fn get_sound(input: &mut impl Read) -> io::Result<Vec<f32>> {
-    let bytes = get_bytes(input, 4)?;
-    let (samples, _) = bytes.as_chunks::<4>();
-    Ok(samples.iter().map(|b| f32::from_le_bytes(*b)).collect())
 }
 
 impl Request {
@@ -262,19 +220,6 @@ fn host(root: &Path) -> Result<()> {
         Reply::Done(result.map_err(|err| format!("{err:#}"))).write(&mut out)?;
     }
     Ok(())
-}
-
-/// The pipe to the app, after making prints go to the error output.
-fn take_stdout() -> Result<std::fs::File> {
-    use std::os::fd::FromRawFd as _;
-    // SAFETY: duplicates and replaces descriptors this process owns.
-    unsafe {
-        let pipe = libc::dup(1);
-        if pipe < 0 || libc::dup2(2, 1) < 0 {
-            bail!("no output: {}", io::Error::last_os_error());
-        }
-        Ok(std::fs::File::from_raw_fd(pipe))
-    }
 }
 
 /// Qwen3-TTS in its own process, which ends when this is dropped.

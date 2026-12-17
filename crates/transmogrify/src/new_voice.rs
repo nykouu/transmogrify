@@ -1,7 +1,7 @@
 //! The New Voice dialog: choose a method, provide the input, preview, save.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,12 +10,13 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use transmogrify_core::models::{models_dir, voice_installed};
 use transmogrify_core::pipeline::VoiceSelection;
-use transmogrify_core::presets::{ActiveVoice, CloneEngine, NewVoice};
+use transmogrify_core::presets::{ActiveVoice, CloneEngine, NewVoice, DEFAULT_EXPRESSION};
+use transmogrify_core::rvc;
 use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
 use transmogrify_core::{wav, SAMPLE_RATE};
 
 use crate::i18n::tr;
-use crate::presets_view::{self, image_filter};
+use crate::presets_view::{self, image_filter, manner_rows};
 use crate::window::{activate_voice, end_preview, preview, State};
 
 /// Supertonic ships ten speakers.
@@ -86,36 +87,71 @@ pub fn present(state: &Rc<State>) {
         ));
     }
 
-    let method_content: gtk::Widget = if can_clone || can_builtin {
-        let heading = gtk::Label::builder()
-            .label(tr("How Should It Sound?"))
-            .css_classes(["title-2"])
+    // The others lead to a download first.
+    let download_row = |title: String, subtitle: String, icon: &str, action: &'static str| {
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .activatable(true)
             .build();
-        let sub = gtk::Label::builder()
-            .label(tr("Pick a starting point"))
-            .css_classes(["dimmed"])
-            .build();
-        let column = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .margin_top(12)
-            .margin_bottom(24)
-            .margin_start(18)
-            .margin_end(18)
-            .build();
-        column.append(&heading);
-        column.append(&sub);
-        methods.set_margin_top(18);
-        column.append(&methods);
-        column.upcast()
-    } else {
-        adw::StatusPage::builder()
-            .icon_name("dialog-warning-symbolic")
-            .title(tr("Voice Models Needed"))
-            .description(tr("Choose Download Voice Models from the main menu first"))
-            .build()
-            .upcast()
+        row.add_prefix(&gtk::Image::from_icon_name(icon));
+        row.add_suffix(&gtk::Image::from_icon_name("folder-download-symbolic"));
+        let (dialog, window) = (dialog.downgrade(), state.widgets.window.downgrade());
+        row.connect_activated(move |_| {
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
+            }
+            if let Some(window) = window.upgrade() {
+                let _ = WidgetExt::activate_action(&window, action, None);
+            }
+        });
+        row
     };
+    if !can_clone && !can_builtin {
+        methods.append(&download_row(
+            tr("From a Recording, or Built In"),
+            tr("Voices that repeat what you say. Needs a download"),
+            "audio-input-microphone-symbolic",
+            "win.download-models",
+        ));
+    }
+    let rvc_title = tr("RVC Voice");
+    if rvc::installed(&root) {
+        methods.append(&method_row(
+            rvc_title,
+            tr("A .pth file. Changes your voice while you speak, with little delay"),
+            "document-open-symbolic",
+            "rvc",
+        ));
+    } else {
+        methods.append(&download_row(
+            rvc_title,
+            tr("Changes your voice while you speak. Needs a graphics card and a download"),
+            "document-open-symbolic",
+            "win.download-rvc",
+        ));
+    }
+
+    let heading = gtk::Label::builder()
+        .label(tr("How Should It Sound?"))
+        .css_classes(["title-2"])
+        .build();
+    let sub = gtk::Label::builder()
+        .label(tr("Pick a starting point"))
+        .css_classes(["dimmed"])
+        .build();
+    let method_content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(12)
+        .margin_bottom(24)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    method_content.append(&heading);
+    method_content.append(&sub);
+    methods.set_margin_top(18);
+    method_content.append(&methods);
     nav.add(&page(&tr("New Voice"), "method", &method_content, None));
 
     // ── Step 2a: from a recording ─────────────────────────────────────────
@@ -386,7 +422,194 @@ pub fn present(state: &Rc<State>) {
         ));
     }
 
+    let rvc_page = rvc_page(state, &dialog, &draft);
+    nav.add(&rvc_page);
+
     dialog.present(Some(&state.widgets.window));
+}
+
+/// Step 2c: an RVC voice.
+fn rvc_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw::NavigationPage {
+    let model: Rc<RefCell<Option<PathBuf>>> = Rc::default();
+    let index: Rc<RefCell<Option<PathBuf>>> = Rc::default();
+    let name = adw::EntryRow::builder().title(tr("Name")).build();
+    let (pitch, expression) = manner_rows(0.0, DEFAULT_EXPRESSION);
+    let consent = gtk::CheckButton::builder()
+        .valign(gtk::Align::Center)
+        .build();
+    let consent_row = adw::ActionRow::builder()
+        .title(tr("I have permission to use this person’s voice"))
+        .activatable_widget(&consent)
+        .build();
+    consent_row.add_prefix(&consent);
+    let create = create_button();
+
+    let update = Rc::new({
+        let (model, name) = (model.clone(), name.clone());
+        let (consent, create) = (consent.clone(), create.clone());
+        move || {
+            create.set_sensitive(
+                model.borrow().is_some() && !name.text().trim().is_empty() && consent.is_active(),
+            );
+        }
+    });
+    update();
+    name.connect_changed({
+        let update = update.clone();
+        move |_| update()
+    });
+    consent.connect_toggled({
+        let update = update.clone();
+        move |_| update()
+    });
+
+    let index_row = file_row(
+        state,
+        &tr("Index"),
+        &tr("Optional .index file, which brings the voice closer to the original"),
+        &tr("RVC indexes"),
+        &["index"],
+        {
+            let index = index.clone();
+            move |path| {
+                index.replace(Some(path.to_path_buf()));
+            }
+        },
+    );
+    let model_row = file_row(
+        state,
+        &tr("Voice"),
+        &tr("The .pth file, or the .zip it came in"),
+        &tr("RVC voices"),
+        &["pth", "zip"],
+        {
+            let (model, index) = (model.clone(), index.clone());
+            let (index_row, name) = (index_row.clone(), name.clone());
+            move |path| {
+                if name.text().trim().is_empty() {
+                    name.set_text(&path.file_stem().unwrap_or_default().to_string_lossy());
+                }
+                if index.borrow().is_none() {
+                    if let Some(beside) = rvc::index_beside(path) {
+                        show_file(&index_row, &beside);
+                        index.replace(Some(beside));
+                    }
+                }
+                model.replace(Some(path.to_path_buf()));
+                update();
+            }
+        },
+    );
+
+    create.connect_clicked({
+        let (state, dialog, draft) = (state.clone(), dialog.clone(), draft.clone());
+        let name = name.clone();
+        let (pitch, expression) = (pitch.clone(), expression.clone());
+        move |button| {
+            let Some(model) = model.borrow().clone() else {
+                return;
+            };
+            button.set_sensitive(false);
+            // Copying can take a moment.
+            let work = {
+                let (store, index) = (state.store.clone(), index.borrow().clone());
+                let (name, picture) = (name.text().to_string(), draft.picture.borrow().clone());
+                let (pitch, expression) = (pitch.value() as f32, expression.value() as f32);
+                gio::spawn_blocking(move || {
+                    let voice = NewVoice::Rvc {
+                        model: &model,
+                        index: index.as_deref(),
+                        pitch,
+                        expression,
+                    };
+                    store.create(&name, voice, 1.0, picture.as_deref())
+                })
+            };
+            let (state, dialog, button) = (state.clone(), dialog.clone(), button.clone());
+            glib::spawn_future_local(async move {
+                match work.await {
+                    Ok(Ok(preset)) => use_new(&state, &dialog, &preset.id),
+                    Ok(Err(err)) => {
+                        log::error!("could not add the RVC voice: {err:#}");
+                        state.toast(&tr("That file is not an RVC voice that can be used"));
+                        button.set_sensitive(true);
+                    }
+                    Err(_) => button.set_sensitive(true),
+                }
+            });
+        }
+    });
+
+    let files = boxed_list(&[model_row.upcast_ref(), index_row.upcast_ref()]);
+    let sound = boxed_list(&[pitch.upcast_ref(), expression.upcast_ref()]);
+    let details = boxed_list(&[
+        name.upcast_ref(),
+        picture_row(state, draft).upcast_ref(),
+        consent_row.upcast_ref(),
+    ]);
+    let column = column(&[files.upcast_ref(), sound.upcast_ref(), details.upcast_ref()]);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&column)
+        .build();
+    page(&tr("RVC Voice"), "rvc", &scroll, Some(&create))
+}
+
+/// Shows which file was chosen.
+fn show_file(row: &adw::ActionRow, path: &Path) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    row.set_subtitle(&glib::markup_escape_text(&name));
+}
+
+/// A row for choosing a file.
+fn file_row(
+    state: &Rc<State>,
+    title: &str,
+    subtitle: &str,
+    kind: &str,
+    suffixes: &[&str],
+    chosen: impl Fn(&Path) + 'static,
+) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .build();
+    let choose = gtk::Button::builder()
+        .icon_name("document-open-symbolic")
+        .tooltip_text(tr("Choose File…"))
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    row.add_suffix(&choose);
+    row.set_activatable_widget(Some(&choose));
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some(kind));
+    for suffix in suffixes {
+        filter.add_suffix(suffix);
+    }
+    let chooser = gtk::FileDialog::builder()
+        .title(title)
+        .default_filter(&filter)
+        .build();
+    let chosen = Rc::new(chosen);
+    choose.connect_clicked({
+        let (state, row) = (state.clone(), row.downgrade());
+        move |_| {
+            let (row, chosen) = (row.clone(), chosen.clone());
+            chooser.open(
+                Some(&state.widgets.window),
+                gio::Cancellable::NONE,
+                move |result| {
+                    let path = result.ok().and_then(|file| file.path());
+                    if let (Some(path), Some(row)) = (path, row.upgrade()) {
+                        show_file(&row, &path);
+                        chosen(&path);
+                    }
+                },
+            );
+        }
+    });
+    row
 }
 
 /// A navigation page with a header bar; `action` goes at the end of it.
@@ -546,15 +769,20 @@ fn save(state: &Rc<State>, dialog: &adw::Dialog, draft: &Draft, name: &str, voic
     let picture = draft.picture.borrow();
     match state.store.create(name, voice, 1.0, picture.as_deref()) {
         Ok(preset) => {
-            state.presets.replace(state.store.list());
-            activate_voice(state, ActiveVoice::Preset(preset.id.clone()));
-            presets_view::rebuild(state);
-            state.widgets.stack.set_visible_child_name("voice");
-            dialog.close();
+            use_new(state, dialog, &preset.id);
         }
         Err(err) => {
             log::error!("could not create the voice: {err:#}");
             state.toast(&tr("The voice could not be saved"));
         }
     }
+}
+
+/// Switches to a voice that was just made.
+fn use_new(state: &Rc<State>, dialog: &adw::Dialog, id: &str) {
+    state.presets.replace(state.store.list());
+    activate_voice(state, ActiveVoice::Preset(id.to_string()));
+    presets_view::rebuild(state);
+    state.widgets.stack.set_visible_child_name("voice");
+    dialog.close();
 }

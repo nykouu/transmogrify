@@ -8,6 +8,8 @@
 //!     preset.toml      name, voice, speed
 //!     reference.wav    the voice sample (cloned voices only)
 //!     icon.png         optional picture
+//!     voice.pth        the RVC voice (RVC voices only)
+//!     voice.index      its examples, optional
 //! ```
 //!
 //! Folders are self-contained so a preset can be shared by copying it.
@@ -19,13 +21,17 @@ use std::sync::Arc;
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::live::LiveVoice;
 use crate::models::{models_dir, voice_installed};
 use crate::pipeline::VoiceSelection;
+use crate::rvc::{self, Manner};
 use crate::tts::{ReferenceClip, VoiceModel, VoiceParams};
 use crate::wav;
 
 const PRESET_FILE: &str = "preset.toml";
 const SAMPLE_FILE: &str = "reference.wav";
+const RVC_FILE: &str = "voice.pth";
+const RVC_INDEX_FILE: &str = "voice.index";
 const ACTIVE_FILE: &str = "active";
 const MANIFEST_FILE: &str = "manifest.toml";
 
@@ -43,7 +49,7 @@ const MAX_SAMPLE_BYTES: u64 = 50 * 1024 * 1024;
 struct Manifest {
     format: u32,
     app_version: String,
-    /// Voice model the preset needs (`zipvoice` or `supertonic`).
+    /// Voice model the preset needs (`zipvoice`, `supertonic` or `rvc`).
     model: String,
 }
 
@@ -83,7 +89,28 @@ pub enum PresetVoice {
     Cloned,
     /// One of Supertonic's built-in speakers.
     Builtin { speaker: i32 },
+    /// The RVC voice stored beside the preset, which changes speech while it
+    /// is spoken.
+    Rvc {
+        /// Semitones higher than the speaker.
+        #[serde(default)]
+        pitch: f32,
+        /// How far the pitch moves, compared to the speaker's.
+        #[serde(default = "default_expression")]
+        expression: f32,
+    },
 }
+
+/// Most people speak more evenly than the recordings voices are made from.
+pub const DEFAULT_EXPRESSION: f32 = 1.6;
+
+fn default_expression() -> f32 {
+    DEFAULT_EXPRESSION
+}
+
+/// What [`PresetVoice::Rvc`] may be set to.
+pub const MAX_PITCH: f32 = 24.0;
+pub const EXPRESSION_RANGE: (f32, f32) = (0.5, 2.5);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Preset {
@@ -110,12 +137,20 @@ fn default_speed() -> f32 {
 }
 
 impl Preset {
-    /// The model every installation has, as exported voices state it.
-    pub fn model(&self) -> VoiceModel {
+    /// The model the voice needs, as exported voices state it: the one for
+    /// the processor if there is a choice.
+    fn model_id(&self) -> &'static str {
         match self.voice {
-            PresetVoice::Cloned => VoiceModel::Zip,
-            PresetVoice::Builtin { .. } => VoiceModel::Supertonic,
+            PresetVoice::Cloned => VoiceModel::Zip.id(),
+            PresetVoice::Builtin { .. } => VoiceModel::Supertonic.id(),
+            PresetVoice::Rvc { .. } => "rvc",
         }
+    }
+
+    /// Whether the voice changes speech while it is spoken, and has no use
+    /// for text.
+    pub fn is_live(&self) -> bool {
+        matches!(self.voice, PresetVoice::Rvc { .. })
     }
 }
 
@@ -167,6 +202,13 @@ pub enum NewVoice<'a> {
     Sample(&'a wav::Audio),
     Builtin {
         speaker: i32,
+    },
+    /// An RVC voice: a `.pth` file or an archive with one.
+    Rvc {
+        model: &'a Path,
+        index: Option<&'a Path>,
+        pitch: f32,
+        expression: f32,
     },
 }
 
@@ -262,6 +304,16 @@ impl PresetStore {
                     PresetVoice::Cloned
                 }
                 NewVoice::Builtin { speaker } => PresetVoice::Builtin { speaker },
+                NewVoice::Rvc {
+                    model,
+                    index,
+                    pitch,
+                    expression,
+                } => {
+                    let (file, beside) = (folder.join(RVC_FILE), folder.join(RVC_INDEX_FILE));
+                    rvc::install(model, index, &file, &beside)?;
+                    PresetVoice::Rvc { pitch, expression }
+                }
             };
             let icon = match icon {
                 Some(source) => Some(copy_icon(source, &folder)?),
@@ -326,7 +378,7 @@ impl PresetStore {
         let manifest = Manifest {
             format: EXPORT_FORMAT,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
-            model: preset.model().id().to_string(),
+            model: preset.model_id().to_string(),
         };
         archive.start_file(MANIFEST_FILE, options)?;
         archive.write_all(toml::to_string_pretty(&manifest)?.as_bytes())?;
@@ -347,6 +399,22 @@ impl PresetStore {
                 std::fs::read(folder.join(&name)).with_context(|| format!("cannot read {name}"))?;
             archive.start_file(name, options)?;
             archive.write_all(&bytes)?;
+        }
+        if preset.is_live() {
+            // These hardly get smaller.
+            let options = options
+                .compression_method(zip::CompressionMethod::Stored)
+                .large_file(true);
+            for name in [RVC_FILE, RVC_INDEX_FILE] {
+                let path = folder.join(name);
+                if name == RVC_INDEX_FILE && !path.is_file() {
+                    continue;
+                }
+                let mut file = std::fs::File::open(&path)
+                    .with_context(|| format!("cannot read {}", path.display()))?;
+                archive.start_file(name, options)?;
+                std::io::copy(&mut file, &mut archive)?;
+            }
         }
         archive.finish()?;
         Ok(())
@@ -386,6 +454,9 @@ impl PresetStore {
             if let (Some(name), Some(icon)) = (&preset.icon, &export.icon) {
                 std::fs::write(folder.join(name), icon)?;
             }
+            if preset.is_live() {
+                copy_rvc(source, &folder)?;
+            }
             self.save(&preset)
         })();
         if result.is_err() {
@@ -406,12 +477,26 @@ impl PresetStore {
                 params.reference = Some(Arc::new(clip));
             }
             PresetVoice::Builtin { speaker } => params.speaker = speaker,
+            PresetVoice::Rvc { .. } => bail!("this voice cannot read text"),
         }
         let model = match preset.voice {
             PresetVoice::Cloned => preset.engine.model(&models_dir()),
-            PresetVoice::Builtin { .. } => preset.model(),
+            _ => VoiceModel::Supertonic,
         };
         Ok(VoiceSelection { model, params })
+    }
+
+    /// The voice to change speech into, if the preset is of that kind.
+    pub fn live_voice(&self, preset: &Preset) -> Option<LiveVoice> {
+        let PresetVoice::Rvc { pitch, expression } = preset.voice else {
+            return None;
+        };
+        let folder = self.folder(&preset.id);
+        Some(LiveVoice {
+            model: folder.join(RVC_FILE),
+            index: Some(folder.join(RVC_INDEX_FILE)).filter(|index| index.is_file()),
+            manner: Manner { pitch, expression },
+        })
     }
 
     /// The voice that was active last time, if it still exists.
@@ -494,6 +579,18 @@ fn read_export(source: &Path) -> Result<Export> {
             Some(bytes)
         }
         PresetVoice::Builtin { .. } => None,
+        PresetVoice::Rvc {
+            ref mut pitch,
+            ref mut expression,
+        } => {
+            if archive.by_name(RVC_FILE).is_err() {
+                bail!("the voice file has no RVC voice");
+            }
+            let (low, high) = EXPRESSION_RANGE;
+            *pitch = pitch.clamp(-MAX_PITCH, MAX_PITCH);
+            *expression = expression.clamp(low, high);
+            None
+        }
     };
 
     // Only a picture with one of the known names is accepted; anything
@@ -516,6 +613,20 @@ fn read_export(source: &Path) -> Result<Export> {
         sample,
         icon,
     })
+}
+
+/// Takes the RVC voice out of a `.voicepreset` file.
+fn copy_rvc(source: &Path, folder: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(source)?)?;
+    for name in [RVC_FILE, RVC_INDEX_FILE] {
+        match archive.by_name(name) {
+            Ok(mut entry) => rvc::copy(&mut entry, &folder.join(name))?,
+            Err(zip::result::ZipError::FileNotFound) if name == RVC_INDEX_FILE => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let index = Some(folder.join(RVC_INDEX_FILE)).filter(|index| index.is_file());
+    rvc::check(&folder.join(RVC_FILE), index.as_deref())
 }
 
 /// Reads one named entry, refusing anything larger than `limit`.
@@ -561,6 +672,58 @@ mod tests {
             std::env::temp_dir().join(format!("transmogrify-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         PresetStore::open(dir)
+    }
+
+    /// An RVC voice without any weights.
+    fn rvc_file(path: &Path) {
+        let mut text = b"\x80\x02}(X\x06\x00\x00\x00weight}X\x06\x00\x00\x00config](".to_vec();
+        text.extend([b'K', 1].repeat(12));
+        text.extend(b"](K\x0cK\x0aK\x02K\x02e");
+        text.extend([b'K', 1].repeat(4));
+        text.extend(b"M\x80\xbbeX\x07\x00\x00\x00versionX\x02\x00\x00\x00v2u.");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("voice/data.pkl", options).unwrap();
+        archive.write_all(&text).unwrap();
+        archive.finish().unwrap();
+    }
+
+    #[test]
+    fn rvc_voices_are_kept_and_shared() {
+        let store = temp_store("rvc");
+        std::fs::create_dir_all(&store.dir).unwrap();
+        let source = store.dir.join("source.pth");
+        let voice = |model| NewVoice::Rvc {
+            model,
+            index: None,
+            pitch: 12.0,
+            expression: 1.6,
+        };
+        std::fs::write(&source, "something else").unwrap();
+        assert!(store.create("No", voice(&source), 1.0, None).is_err());
+        assert!(store.list().is_empty());
+
+        rvc_file(&source);
+        let preset = store.create("Robot", voice(&source), 1.0, None).unwrap();
+        assert!(preset.is_live() && store.selection(&preset).is_err());
+        let live = store.live_voice(&store.load(&preset.id).unwrap()).unwrap();
+        assert!(live.model.is_file() && live.index.is_none());
+        assert_eq!((live.manner.pitch, live.manner.expression), (12.0, 1.6));
+
+        // Shared in one file, and taken out of the archive it came in.
+        let file = store.dir.join("robot.voicepreset");
+        store.export(&preset, &file).unwrap();
+        assert!(PresetStore::inspect(&file).unwrap().is_live());
+        let copy = store.import(&file).unwrap();
+        assert!(store.live_voice(&copy).unwrap().model.is_file());
+        let zip = store.dir.join("download.zip");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("Robot/robot.pth", options).unwrap();
+        archive.write_all(&std::fs::read(&source).unwrap()).unwrap();
+        archive.finish().unwrap();
+        assert!(store.create("Zipped", voice(&zip), 1.0, None).is_ok());
+        let _ = std::fs::remove_dir_all(&store.dir);
     }
 
     #[test]

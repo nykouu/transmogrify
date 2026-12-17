@@ -70,6 +70,27 @@ app; packages newer than 0.2.0 have the library in them. Cloned voices and the D
 choose for one voice, right-click it and pick **Edit…**. If the graphics card
 fails, the processor takes over. `scripts/spike-qwen.py` measures its speed.
 
+### RVC voices
+
+An RVC voice (a `.pth` file) changes your voice while you speak, instead of
+repeating what you said. The delay is about 0.2 seconds, and laughing,
+singing and any language work. It needs a graphics card that can use Vulkan.
+
+Choose **New Voice → RVC Voice**. The first time, this downloads what all RVC
+voices need (about 400 MB). Then pick the voice, and its `.index` file if it
+has one.
+
+- **Pitch** matters most. Voices sound rough far from the pitch they were made
+  with: try 12 if the voice is much higher than yours, −12 if much lower.
+- **Expression** is how much the pitch moves compared to yours.
+- While an RVC voice is active, speech recognition is not loaded, so there is no
+  transcript, and typed text and quick phrases cannot be spoken.
+
+Voices made with RVC v1 and v2, and with Applio (its HiFi-GAN vocoder), work.
+Nothing in a voice file is ever run. `scripts/spike-rvc.py` compares settings
+for a voice, and `scripts/make-rvc-graphs.py` writes the networks in
+`crates/transmogrify-core/rvc`.
+
 ## Trying it
 
 1. Start the app. The Microphone meter should move when you talk.
@@ -200,6 +221,7 @@ A few things can be overridden with environment variables:
 | `TRANSMOGRIFY_MODELS` | A different models folder |
 | `TRANSMOGRIFY_PRESETS` | A different presets folder |
 | `TRANSMOGRIFY_SOUNDS` | A different sounds folder |
+| `TRANSMOGRIFY_ONNXRUNTIME` | Another ONNX Runtime library for RVC voices |
 
 ```sh
 TRANSMOGRIFY_VOICE=supertonic TRANSMOGRIFY_SPEAKER=3 cargo run --release -p transmogrify
@@ -285,6 +307,8 @@ redistributing a model with the app.
 | ZipVoice Distill | Voice cloning on the CPU | Apache-2.0 per its model card; trained on the Emilia dataset, so check before commercial use |
 | Vocos 24 kHz | Vocoder for ZipVoice | MIT |
 | Qwen3-TTS, through qwentts.cpp | Optional: cloning on the graphics card | Apache-2.0 (model), MIT (code) |
+| ContentVec and RMVPE, as RVC provides them | Optional: RVC voices | MIT |
+| ONNX Runtime (Microsoft’s build for graphics cards) | Optional: running RVC voices | MIT |
 | Kyutai Pocket TTS | Alternative cloning, and the default voice’s sample | Weights CC-BY-4.0 |
 | Supertonic 3 | Built-in voices | Weights OpenRAIL-M |
 

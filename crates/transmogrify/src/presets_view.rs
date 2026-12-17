@@ -6,7 +6,8 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use transmogrify_core::models::{models_dir, voice_installed};
 use transmogrify_core::presets::{
-    ActiveVoice, CloneEngine, Preset, PresetStore, PresetVoice, EXPORT_EXTENSION,
+    ActiveVoice, CloneEngine, Preset, PresetStore, PresetVoice, EXPORT_EXTENSION, EXPRESSION_RANGE,
+    MAX_PITCH,
 };
 use transmogrify_core::tts::VoiceModel;
 
@@ -145,6 +146,8 @@ pub fn rebuild(state: &State) {
         let kind = match preset.voice {
             PresetVoice::Cloned => tr("Cloned"),
             PresetVoice::Builtin { .. } => tr("Built-in voice"),
+            // Translators: a kind of voice; RVC is a name.
+            PresetVoice::Rvc { .. } => tr("RVC"),
         };
         let is_active = active.is_preset(&preset.id);
         let voice = ActiveVoice::Preset(preset.id.clone());
@@ -357,7 +360,16 @@ fn edit(state: &Rc<State>, id: &str) {
             list.append(&row);
             Some(row)
         }
-        PresetVoice::Cloned => None,
+        _ => None,
+    };
+    let manner = match preset.voice {
+        PresetVoice::Rvc { pitch, expression } => {
+            let rows = manner_rows(pitch, expression);
+            list.append(&rows.0);
+            list.append(&rows.1);
+            Some(rows)
+        }
+        _ => None,
     };
     // Only worth asking where there is a choice.
     let engine = (preset.voice == PresetVoice::Cloned
@@ -386,7 +398,9 @@ fn edit(state: &Rc<State>, id: &str) {
         list.append(&row);
         row
     });
-    list.append(&speed);
+    if !preset.is_live() {
+        list.append(&speed);
+    }
 
     let save = gtk::Button::builder()
         .label(tr("Save"))
@@ -421,6 +435,12 @@ fn edit(state: &Rc<State>, id: &str) {
                     speaker: row.value() as i32 - 1,
                 };
             }
+            if let Some((pitch, expression)) = &manner {
+                edited.voice = PresetVoice::Rvc {
+                    pitch: pitch.value() as f32,
+                    expression: expression.value() as f32,
+                };
+            }
             if let Err(err) = state.store.save(&edited) {
                 log::error!("could not save the voice: {err:#}");
                 state.toast(&tr("The voice could not be saved"));
@@ -437,6 +457,27 @@ fn edit(state: &Rc<State>, id: &str) {
         }
     });
     dialog.present(Some(&state.widgets.window));
+}
+
+/// How an RVC voice follows the speaker: pitch and expression.
+pub fn manner_rows(pitch: f32, expression: f32) -> (adw::SpinRow, adw::SpinRow) {
+    let limit = f64::from(MAX_PITCH);
+    let pitch_row = adw::SpinRow::with_range(-limit, limit, 1.0);
+    pitch_row.set_title(&tr("Pitch"));
+    pitch_row.set_subtitle(&tr(
+        "Semitones. Try 12 if the voice is much higher than yours, or −12 if it is much lower",
+    ));
+    pitch_row.set_value(f64::from(pitch));
+    let (low, high) = EXPRESSION_RANGE;
+    let expression_row = adw::SpinRow::with_range(f64::from(low), f64::from(high), 0.1);
+    expression_row.set_digits(1);
+    expression_row.set_title(&tr("Expression"));
+    expression_row.set_subtitle(&tr(
+        "How much the pitch moves. 1 is as you speak, more is livelier",
+    ));
+    // Not 1.600000023841858.
+    expression_row.set_value((f64::from(expression) * 10.0).round() / 10.0);
+    (pitch_row, expression_row)
 }
 
 fn voice_file_filter() -> gtk::FileFilter {
@@ -498,7 +539,7 @@ pub fn confirm_import(state: &Rc<State>, path: &std::path::Path) {
         }
     };
     let body = match preset.voice {
-        PresetVoice::Cloned => tr("This voice imitates a recording of a person. Only add voices you have permission to use"),
+        PresetVoice::Cloned | PresetVoice::Rvc { .. } => tr("This voice imitates a recording of a person. Only add voices you have permission to use"),
         PresetVoice::Builtin { .. } => tr("This voice uses one of the built-in speakers"),
     };
     let dialog = adw::AlertDialog::builder()

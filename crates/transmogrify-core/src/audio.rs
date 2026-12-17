@@ -176,6 +176,8 @@ struct Shared {
     source: AtomicU8,
     /// Play synthesized speech on the user's own speakers too.
     monitoring: AtomicBool,
+    /// The voice changes speech directly and needs all of it.
+    live: AtomicBool,
     /// Play sounds on the user's own speakers even without monitoring.
     hear_sounds: AtomicBool,
     /// Ask the realtime thread to throw away queued synthesized speech.
@@ -387,6 +389,12 @@ impl AudioEngine {
         self.shared.monitoring.store(monitoring, Ordering::Relaxed);
     }
 
+    /// Tells whether the voice changes speech while it is spoken. The
+    /// microphone then stays open while monitoring.
+    pub fn set_live(&self, live: bool) {
+        self.shared.live.store(live, Ordering::Relaxed);
+    }
+
     pub fn is_monitoring(&self) -> bool {
         self.shared.monitoring.load(Ordering::Relaxed)
     }
@@ -559,6 +567,7 @@ fn process_loop(
         // While our own speech plays on the speakers, feed silence to speech
         // recognition instead of the echo.
         let echoing = shared.monitoring.load(Ordering::Relaxed)
+            && !shared.live.load(Ordering::Relaxed)
             && shared.since_voice.load(Ordering::Relaxed) < ECHO_HOLD;
         let mut dropped = 0u64;
         let mut peak = 0f32;

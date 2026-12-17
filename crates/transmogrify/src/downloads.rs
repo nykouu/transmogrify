@@ -9,7 +9,8 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::glib;
 use transmogrify_core::models::{
-    download, missing_filter_packages, missing_packages, missing_qwen_packages, models_dir,
+    download, missing_filter_packages, missing_packages, missing_qwen_packages,
+    missing_rvc_packages, models_dir,
 };
 
 use crate::i18n::tr;
@@ -30,6 +31,8 @@ pub enum Wanted {
     Filters,
     /// The voice for graphics cards.
     Qwen,
+    /// What RVC voices need.
+    Rvc,
 }
 
 /// Offers the models that are missing.
@@ -39,6 +42,7 @@ pub fn present(state: &Rc<State>, wanted: Wanted) {
         Wanted::Everything => missing_packages(&root),
         Wanted::Filters => missing_filter_packages(&root),
         Wanted::Qwen => missing_qwen_packages(&root),
+        Wanted::Rvc => missing_rvc_packages(&root),
     };
     if missing.is_empty() {
         state.toast(&tr("The models are already installed"));
@@ -72,11 +76,13 @@ pub fn present(state: &Rc<State>, wanted: Wanted) {
             Wanted::Everything => tr("Download Voice Models"),
             Wanted::Filters => tr("Download Filter Models"),
             Wanted::Qwen => tr("Download Qwen3-TTS"),
+            Wanted::Rvc => tr("Download RVC"),
         })
         .description(match wanted {
             Wanted::Everything => tr("Speech recognition and the voices run on this computer. Their models are downloaded once and kept in your data folder"),
             Wanted::Filters => tr("Noise suppression and Voice Lock run on this computer. Their models are downloaded once and kept in your data folder"),
             Wanted::Qwen => tr("The most natural voices, made on your graphics card. Needs about 3.5 GB of graphics memory while in use"),
+            Wanted::Rvc => tr("Lets RVC voices change yours while you speak, on your graphics card. The voices themselves are not included"),
         })
         .child(&controls)
         .build();
