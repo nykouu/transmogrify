@@ -21,7 +21,15 @@ and plugins cleans up the microphone first.
 | `crates/transmogrify-bench` | Latency benchmark: runs recorded clips through the pipeline |
 | `scripts/` | `fetch-models.sh` downloads the models; `install-local.sh` installs the app into `~/.local` |
 | `po/` | Translations (gettext domain `transmogrify`) |
+| `packaging/`, `.github/` | Packages for each distribution, and the workflows that build and release them |
 | `data/` | Desktop entry, icon and the `.voicepreset` file type |
+
+## Installing
+
+[Releases](https://github.com/nykouu/transmogrify/releases) have packages for
+Arch, Ubuntu 24.04+, Debian 13+, Fedora 43+ and openSUSE Tumbleweed, and a
+Flatpak and an AppImage for everything else. The Flatpak cannot use yabridge.
+`packaging/README.md` describes how they are made.
 
 ## Building
 
@@ -67,8 +75,9 @@ The first build also downloads the prebuilt sherpa-onnx library (about
    built-in voices. Right-click a voice to change its picture, export it or
    delete it. Exported voices are single `.voicepreset` files; import one from
    the menu, by dropping it on the window, or by opening it with the app.
-6. The headphones button plays the transformed voice on your own speakers
-   too. Use headphones, or the microphone will hear it.
+6. The headphones button lets you hear what others hear: the transformed
+   voice, or your real one in Passthrough. Use headphones, or the microphone
+   will pick it up again.
 7. `Ctrl+M` mutes, `Ctrl+Q` quits. Closing the window keeps the virtual
    microphone running; launch the app again, or click the tray icon, to bring
    the window back.
@@ -101,8 +110,10 @@ Choose a **Starting Point**, then change what you like:
 | People Around Me | Others talking nearby: keeps only your voice |
 | Broadcast | A full, even sound |
 
-**Hear Yourself** records five seconds and plays them back processed. Filters run from
-top to bottom. Each has one or two main settings, with the rest under Advanced.
+Changing a filter turns it into your own **Custom** combination, which is kept
+when you try another starting point. To hear the result, turn on the headphones
+button while in Passthrough; it also works while muted. Filters run from top to
+bottom. Each has one or two main settings, with the rest under Advanced.
 
 | Filter | What it does |
 | --- | --- |
@@ -127,6 +138,8 @@ other things without an audio input are left out.
 Every plugin runs in its own process. If one crashes, your microphone carries
 on without it and the app offers to restart it. LV2 plugins show their settings
 as sliders only; the others can also open their own window.
+
+`transmogrify --list-plugins` prints every plugin it finds.
 
 The chain is saved in `~/.config/transmogrify/processing.toml`.
 

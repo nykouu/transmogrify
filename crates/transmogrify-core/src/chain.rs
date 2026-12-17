@@ -49,8 +49,18 @@ fn yes() -> bool {
 pub struct ChainConfig {
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// The user chose their own combination, even if it happens to match a
+    /// recipe.
+    #[serde(default)]
+    pub own: bool,
+    /// The last recording of the user's voice, for new Voice Lock stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<PathBuf>,
     #[serde(default, rename = "stage")]
     pub stages: Vec<StageConfig>,
+    /// The user's own combination, kept while a recipe is in use.
+    #[serde(default, rename = "own-stage", skip_serializing_if = "Vec::is_empty")]
+    pub own_stages: Vec<StageConfig>,
 }
 
 impl Default for ChainConfig {
@@ -95,7 +105,10 @@ impl Recipe {
         };
         let mut config = ChainConfig {
             enabled: true,
+            own: false,
+            voice: None,
             stages: Vec::new(),
+            own_stages: Vec::new(),
         };
         for (kind, params) in stages {
             let stage = config.add(*kind);
@@ -108,6 +121,48 @@ impl Recipe {
 }
 
 impl ChainConfig {
+    /// The recipe in use; `None` for the user's own combination.
+    pub fn recipe(&self) -> Option<Recipe> {
+        if self.own {
+            return None;
+        }
+        Recipe::ALL.into_iter().find(|r| r.build().same_as(self))
+    }
+
+    /// Switches to a recipe, keeping the user's own combination for later.
+    pub fn use_recipe(&mut self, recipe: Recipe) {
+        let own = self.recipe().is_none();
+        let old = std::mem::replace(&mut self.stages, recipe.build().stages);
+        if own {
+            self.own_stages = old;
+        }
+        self.own = false;
+        for stage in &mut self.stages {
+            if stage.kind == FilterKind::VoiceLock {
+                stage.sample.clone_from(&self.voice);
+            }
+        }
+    }
+
+    /// Goes back to the user's own combination. If there is none yet, it
+    /// starts as what is in use now.
+    pub fn use_own(&mut self) {
+        if self.recipe().is_some() && !self.own_stages.is_empty() {
+            self.stages = std::mem::take(&mut self.own_stages);
+        }
+        self.own = true;
+    }
+
+    /// Sets whose voice Voice Lock keeps. Returns the recording used before.
+    pub fn set_voice(&mut self, voice: Option<PathBuf>) -> Option<PathBuf> {
+        for stage in self.stages.iter_mut().chain(&mut self.own_stages) {
+            if stage.kind == FilterKind::VoiceLock {
+                stage.sample.clone_from(&voice);
+            }
+        }
+        std::mem::replace(&mut self.voice, voice)
+    }
+
     /// Appends a filter with its default settings.
     pub fn add(&mut self, kind: FilterKind) -> &mut StageConfig {
         let id = self.stages.iter().map(|s| s.id).max().unwrap_or(0) + 1;
@@ -120,7 +175,7 @@ impl ChainConfig {
             kind,
             enabled: true,
             params,
-            sample: None,
+            sample: self.voice.clone().filter(|_| kind == FilterKind::VoiceLock),
             plugin: None,
             state: None,
         });
@@ -175,7 +230,13 @@ impl ChainConfig {
         let path = Self::path();
         if let Ok(text) = std::fs::read_to_string(&path) {
             match toml::from_str::<Self>(&text) {
-                Ok(config) => return config,
+                Ok(mut config) => {
+                    // Saved before the recording had a place of its own.
+                    if config.voice.is_none() {
+                        config.voice = config.stages.iter().find_map(|s| s.sample.clone());
+                    }
+                    return config;
+                }
                 Err(err) => log::warn!("ignoring {}: {err}", path.display()),
             }
         }
@@ -694,6 +755,7 @@ mod tests {
         let mut config = ChainConfig {
             enabled: true,
             stages: Vec::new(),
+            ..ChainConfig::default()
         };
         let volume = config.add(FilterKind::Volume);
         volume.params.insert("gain".into(), 20.0);
@@ -759,5 +821,41 @@ mod tests {
         config.shift(1, false);
         config.shift(6, true);
         assert_eq!(config, before);
+    }
+
+    #[test]
+    fn own_combination_is_kept() {
+        let mut config = Recipe::Clean.build();
+        // Choosing it changes no filter, and it stays chosen.
+        config.use_own();
+        assert_eq!(config.recipe(), None);
+        assert!(config.same_as(&Recipe::Clean.build()));
+        config.add(FilterKind::Gate);
+        let own = config.stages.clone();
+
+        config.use_recipe(Recipe::Company);
+        config.use_recipe(Recipe::Broadcast);
+        assert_eq!(config.recipe(), Some(Recipe::Broadcast));
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(toml::from_str::<ChainConfig>(&text).unwrap(), config);
+        config.use_own();
+        assert_eq!(config.stages, own);
+        assert_eq!(config.recipe(), None);
+
+        // A changed recipe becomes the user's own.
+        config.use_recipe(Recipe::Noisy);
+        config.remove(1);
+        assert_eq!(config.recipe(), None);
+    }
+
+    #[test]
+    fn the_voice_recording_is_reused() {
+        let mut config = Recipe::Company.build();
+        assert_eq!(config.set_voice(Some("me.wav".into())), None);
+        config.use_recipe(Recipe::Clean);
+        config.use_recipe(Recipe::Company);
+        assert_eq!(config.stages[0].sample, Some("me.wav".into()));
+        assert_eq!(config.set_voice(None), Some("me.wav".into()));
+        assert_eq!(config.stages[0].sample, None);
     }
 }

@@ -685,7 +685,13 @@ fn run_loop_inner(
                     let real = consumer.pop().unwrap_or(0.0);
                     let synthetic = voice.pop().unwrap_or(0.0);
                     if monitoring {
-                        let _ = monitor_tx.push(synthetic);
+                        // Also while muted, to adjust filters in private.
+                        let heard = if use_voice {
+                            synthetic
+                        } else {
+                            real + synthetic
+                        };
+                        let _ = monitor_tx.push(heard);
                     }
                     since_voice = if synthetic.abs() > 0.001 {
                         0
@@ -752,6 +758,14 @@ fn run_loop_inner(
                 return;
             };
             let requested = buffer.requested() as usize;
+            // Hearing yourself late is confusing, so do not let a queue grow.
+            let waiting = monitor_rx.slots();
+            if waiting > MAX_QUEUED + 2 * requested {
+                let keep = MAX_QUEUED / 2 + requested;
+                if let Ok(chunk) = monitor_rx.read_chunk(waiting - keep) {
+                    chunk.commit_all();
+                }
+            }
             let datas = buffer.datas_mut();
             let Some(data) = datas.first_mut() else {
                 return;

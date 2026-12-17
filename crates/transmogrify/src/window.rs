@@ -602,6 +602,22 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         let start_audio = start_audio.clone();
         move |_| start_audio()
     });
+    let offer_action = gio::SimpleAction::new("offer-restart", None);
+    offer_action.connect_activate({
+        let toasts = state.widgets.toasts.clone();
+        move |_, _| {
+            toasts.add_toast(
+                adw::Toast::builder()
+                    .title(tr("An older version is still running"))
+                    .button_label(tr("Restart"))
+                    .action_name("app.restart")
+                    .timeout(0)
+                    .build(),
+            );
+        }
+    });
+    window.add_action(&offer_action);
+
     let restart_action = gio::SimpleAction::new("restart-audio", None);
     restart_action.connect_activate({
         let start_audio = start_audio.clone();

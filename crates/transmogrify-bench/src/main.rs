@@ -110,7 +110,7 @@ fn parse_args() -> Result<Options> {
                 options.filters = match value("--filters")?.as_str() {
                     "off" => ChainConfig {
                         enabled: false,
-                        stages: Vec::new(),
+                        ..ChainConfig::default()
                     },
                     "normal" => {
                         let mut config = Recipe::Clean.build();

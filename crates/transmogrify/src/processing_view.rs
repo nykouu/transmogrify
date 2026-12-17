@@ -21,8 +21,6 @@ use crate::add_filter;
 use crate::i18n::tr;
 use crate::window::{decay, meter_value, State};
 
-/// Length of the recording for Hear Yourself.
-const TEST_SECONDS: u32 = 5;
 const VOICE_SECONDS: u32 = 6;
 const QUIET_SECONDS: u32 = 2;
 /// Plugins can have hundreds of settings; the rest is in their own window.
@@ -57,8 +55,6 @@ pub struct ProcessingView {
     before: gtk::LevelBar,
     after: gtk::LevelBar,
     filters: adw::PreferencesGroup,
-    hear: adw::ActionRow,
-    hear_button: gtk::Button,
     rows: RefCell<HashMap<u32, Rc<StageRow>>>,
     infos: RefCell<HashMap<u32, PluginInfo>>,
     status: RefCell<HashMap<u32, StageStatus>>,
@@ -108,16 +104,9 @@ impl ProcessingView {
             .title(tr("Process Microphone"))
             .subtitle(tr("Turn off to compare with the plain microphone"))
             .build();
-        let hear_button = gtk::Button::builder()
-            .label(tr("Record"))
-            .valign(gtk::Align::Center)
-            .build();
-        let hear = adw::ActionRow::builder().title(tr("Hear Yourself")).build();
-        hear.add_suffix(&hear_button);
         let start = adw::PreferencesGroup::new();
         start.add(&recipe);
         start.add(&enabled);
-        start.add(&hear);
 
         let (before, after) = (meter(), meter());
         let levels = adw::PreferencesGroup::new();
@@ -174,8 +163,6 @@ impl ProcessingView {
             before,
             after,
             filters,
-            hear,
-            hear_button,
             rows: RefCell::default(),
             infos: RefCell::default(),
             status: RefCell::default(),
@@ -189,7 +176,6 @@ impl ProcessingView {
 /// Connects the controls that do not belong to a stage.
 pub fn connect(state: &Rc<State>) {
     let view = &state.processing_view;
-    set_hear_idle(state);
     view.recipe.connect_selected_notify({
         let state = Rc::downgrade(state);
         move |row| {
@@ -199,18 +185,21 @@ pub fn connect(state: &Rc<State>) {
             if state.processing_view.syncing.get() {
                 return;
             }
-            let Some(recipe) = Recipe::ALL.get(row.selected() as usize) else {
-                // "Custom" only shows that something was changed.
-                glib::idle_add_local_once(move || sync_recipe(&state));
+            let old = state.processing.borrow().clone();
+            match Recipe::ALL.get(row.selected() as usize) {
+                Some(recipe) => state.processing.borrow_mut().use_recipe(*recipe),
+                None => state.processing.borrow_mut().use_own(),
+            }
+            if state.processing.borrow().stages == old.stages {
+                // Only the name changed.
+                changed(&state);
                 return;
-            };
-            let old = state.processing.replace(recipe.build());
+            }
             // Which rows were open says nothing about the new filters.
             for row in state.processing_view.rows.borrow().values() {
                 row.row.set_expanded(false);
             }
-            changed(&state);
-            rebuild(&state);
+            replaced(&state, &old);
             // Voice Lock works much better with a recording, so show where
             // to make it.
             let lock = state.processing.borrow().stages.iter().find_map(|s| {
@@ -234,14 +223,6 @@ pub fn connect(state: &Rc<State>) {
             }
         }
     });
-    view.hear_button.connect_clicked({
-        let state = Rc::downgrade(state);
-        move |_| {
-            if let Some(state) = state.upgrade() {
-                hear_yourself(&state);
-            }
-        }
-    });
 
     let add = gio::SimpleAction::new("add-filter", None);
     add.connect_activate({
@@ -249,6 +230,28 @@ pub fn connect(state: &Rc<State>) {
         move |_, _| add_filter::present(&state)
     });
     state.widgets.window.add_action(&add);
+    rebuild(state);
+}
+
+/// Applies a different set of filters. `old` is what was there before.
+fn replaced(state: &Rc<State>, old: &ChainConfig) {
+    let kept: HashSet<u32> = state
+        .processing
+        .borrow()
+        .stages
+        .iter()
+        .filter(|new| {
+            old.stages
+                .iter()
+                .any(|o| o.id == new.id && o.kind == new.kind && o.plugin == new.plugin)
+        })
+        .map(|stage| stage.id)
+        .collect();
+    // An id can stand for another filter now.
+    let view = &state.processing_view;
+    view.infos.borrow_mut().retain(|id, _| kept.contains(id));
+    view.status.borrow_mut().retain(|id, _| kept.contains(id));
+    changed(state);
     rebuild(state);
 }
 
@@ -281,15 +284,15 @@ fn save_soon(state: &Rc<State>) {
 fn sync_recipe(state: &State) {
     let view = &state.processing_view;
     let config = state.processing.borrow();
-    let matching = Recipe::ALL
-        .iter()
-        .position(|recipe| recipe.build().same_as(&config));
+    let matching = config
+        .recipe()
+        .and_then(|recipe| Recipe::ALL.iter().position(|r| *r == recipe));
     let was = view.syncing.replace(true);
     view.recipe
         .set_selected(matching.unwrap_or(Recipe::ALL.len()) as u32);
     view.recipe.set_subtitle(&match matching {
         Some(index) => recipe_text(Recipe::ALL[index]).1,
-        None => tr("Your own combination"),
+        None => tr("Your own filters. Change them below"),
     });
     view.enabled.set_active(config.enabled);
     view.syncing.set(was);
@@ -304,9 +307,8 @@ fn offer_undo(state: &Rc<State>, old: ChainConfig, message: &str) {
         let state = Rc::downgrade(state);
         move |_| {
             if let Some(state) = state.upgrade() {
-                state.processing.replace(old.clone());
-                changed(&state);
-                rebuild(&state);
+                let undone = state.processing.replace(old.clone());
+                replaced(&state, &undone);
             }
         }
     });
@@ -768,46 +770,6 @@ fn record(
     });
 }
 
-fn set_hear_idle(state: &State) {
-    let view = &state.processing_view;
-    view.hear.set_subtitle(&tr(
-        "Records five seconds, then plays back how you sound to others",
-    ));
-    view.hear_button.set_sensitive(true);
-}
-
-fn hear_yourself(state: &Rc<State>) {
-    let view = &state.processing_view;
-    if view.busy.get() {
-        return;
-    }
-    view.hear_button.set_sensitive(false);
-    record(
-        state,
-        TEST_SECONDS,
-        {
-            let row = view.hear.clone();
-            move |left| {
-                // Translators: {} is a number of seconds.
-                row.set_subtitle(&tr("Say something… {}").replace("{}", &left.to_string()));
-            }
-        },
-        |state, samples| {
-            let length = Duration::from_secs_f32(samples.len() as f32 / SAMPLE_RATE as f32);
-            if let Some(engine) = state.engine.borrow().as_ref() {
-                engine.play_preview(&samples);
-            }
-            state.processing_view.hear.set_subtitle(&tr("Playing…"));
-            let state = Rc::downgrade(state);
-            glib::timeout_add_local_once(length, move || {
-                if let Some(state) = state.upgrade() {
-                    set_hear_idle(&state);
-                }
-            });
-        },
-    );
-}
-
 /// The level before the gate, and a button that finds the right threshold.
 fn gate_row(state: &Rc<State>, id: u32, level: &gtk::LevelBar) -> adw::ActionRow {
     let button = gtk::Button::builder()
@@ -866,7 +828,6 @@ fn gate_row(state: &Rc<State>, id: u32, level: &gtk::LevelBar) -> adw::ActionRow
 
 /// Whose voice Voice Lock keeps.
 fn voice_row(state: &Rc<State>, stage: &StageConfig) -> adw::ActionRow {
-    let id = stage.id;
     let row = adw::ActionRow::builder()
         .title(tr("Your Voice"))
         .subtitle(if stage.sample.is_some() {
@@ -892,7 +853,7 @@ fn voice_row(state: &Rc<State>, stage: &StageConfig) -> adw::ActionRow {
             .build();
         forget.connect_clicked({
             let state = Rc::downgrade(state);
-            move |_| set_voice_sample(&state, id, None)
+            move |_| set_voice_sample(&state, None)
         });
         row.add_suffix(&forget);
     }
@@ -917,14 +878,14 @@ fn voice_row(state: &Rc<State>, stage: &StageConfig) -> adw::ActionRow {
                         &tr("Talk normally, alone… {}").replace("{}", &left.to_string()),
                     );
                 },
-                move |state, samples| save_voice_sample(state, id, &samples),
+                move |state, samples| save_voice_sample(state, &samples),
             );
         }
     });
     row
 }
 
-fn save_voice_sample(state: &Rc<State>, id: u32, samples: &[f32]) {
+fn save_voice_sample(state: &Rc<State>, samples: &[f32]) {
     let peak = samples.iter().fold(0f32, |peak, s| peak.max(s.abs()));
     if peak < 0.01 {
         state.toast(&tr("Nothing was heard. Check the microphone"));
@@ -942,7 +903,7 @@ fn save_voice_sample(state: &Rc<State>, id: u32, samples: &[f32]) {
         .map_err(Into::into)
         .and_then(|()| wav::write(&path, samples, SAMPLE_RATE));
     match saved {
-        Ok(()) => set_voice_sample(&Rc::downgrade(state), id, Some(path)),
+        Ok(()) => set_voice_sample(&Rc::downgrade(state), Some(path)),
         Err(err) => {
             log::error!("could not save the voice sample: {err:#}");
             state.toast(&tr("The recording could not be saved"));
@@ -951,15 +912,11 @@ fn save_voice_sample(state: &Rc<State>, id: u32, samples: &[f32]) {
     }
 }
 
-fn set_voice_sample(state: &std::rc::Weak<State>, id: u32, sample: Option<std::path::PathBuf>) {
+fn set_voice_sample(state: &std::rc::Weak<State>, sample: Option<std::path::PathBuf>) {
     let Some(state) = state.upgrade() else {
         return;
     };
-    let old = state
-        .processing
-        .borrow_mut()
-        .stage_mut(id)
-        .and_then(|stage| std::mem::replace(&mut stage.sample, sample));
+    let old = state.processing.borrow_mut().set_voice(sample);
     if let Some(old) = old {
         let _ = std::fs::remove_file(old);
     }

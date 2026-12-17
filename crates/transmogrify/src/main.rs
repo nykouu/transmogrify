@@ -15,15 +15,25 @@ mod tour;
 mod tray;
 mod window;
 
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use adw::prelude::*;
 use gtk::{gio, glib};
 use transmogrify_core::APP_ID;
 
 use crate::i18n::tr;
 
+/// Start the program again once this copy has quit.
+static RESTART: AtomicBool = AtomicBool::new(false);
+
 fn main() -> glib::ExitCode {
     // Plugins run in copies of this program; those go no further than this.
     transmogrify_plugins::run_if_requested();
+    if let Some(code) = run_without_window() {
+        return code;
+    }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     i18n::init();
@@ -41,7 +51,13 @@ fn main() -> glib::ExitCode {
         let about = gio::ActionEntry::builder("about")
             .activate(|app: &adw::Application, _, _| show_about(app))
             .build();
-        app.add_action_entries([quit, about]);
+        let restart = gio::ActionEntry::builder("restart")
+            .activate(|app: &adw::Application, _, _| {
+                RESTART.store(true, Ordering::Relaxed);
+                app.quit();
+            })
+            .build();
+        app.add_action_entries([quit, about, restart]);
         app.set_accels_for_action("app.quit", &["<Control>q"]);
         app.set_accels_for_action("win.toggle-mute", &["<Control>m"]);
         app.set_accels_for_action("win.toggle-voice", &["<Control>t"]);
@@ -52,7 +68,13 @@ fn main() -> glib::ExitCode {
     // Closing the window keeps Transmogrify (and its virtual microphone)
     // running; launching it again brings the window back.
     app.connect_activate(|app| match app.active_window() {
-        Some(window) => window.present(),
+        Some(window) => {
+            window.present();
+            // It kept running while a newer version was put in its place.
+            if replaced_program().is_some() {
+                let _ = WidgetExt::activate_action(&window, "win.offer-restart", None);
+            }
+        }
         None => {
             let (window, hidden) = window::build(app);
             // Started at login: stay out of the way if the user wants that.
@@ -80,7 +102,40 @@ fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args()
         .filter(|arg| arg != autostart::BACKGROUND_ARGUMENT)
         .collect();
-    app.run_with_args(&args)
+    let code = app.run_with_args(&args);
+    if RESTART.load(Ordering::Relaxed) {
+        if let Some(program) = replaced_program().or_else(|| std::env::current_exe().ok()) {
+            let err = std::process::Command::new(program).exec();
+            log::error!("could not start again: {err}");
+        }
+    }
+    code
+}
+
+/// Options that only print something.
+fn run_without_window() -> Option<glib::ExitCode> {
+    match std::env::args().nth(1)?.as_str() {
+        "--version" => println!("Transmogrify {}", env!("CARGO_PKG_VERSION")),
+        "--list-plugins" => {
+            for plugin in transmogrify_plugins::scan(|_| {}) {
+                println!(
+                    "{}\t{}\t{}",
+                    plugin.format.label(),
+                    plugin.name,
+                    plugin.path
+                );
+            }
+        }
+        _ => return None,
+    }
+    Some(glib::ExitCode::SUCCESS)
+}
+
+/// Where this program was started from, if another file is there by now.
+pub fn replaced_program() -> Option<PathBuf> {
+    let link = std::fs::read_link("/proc/self/exe").ok()?;
+    let path = PathBuf::from(link.to_str()?.strip_suffix(" (deleted)")?);
+    path.is_file().then_some(path)
 }
 
 fn started_at_login() -> bool {
