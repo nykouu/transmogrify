@@ -9,7 +9,7 @@ base="https://github.com/k2-fsa/sherpa-onnx/releases/download"
 
 # Archives unpack to a folder of the same name; other files are kept as is.
 # Full addresses are for files that are not in the sherpa-onnx releases.
-# Keep in step with PACKAGES in crates/transmogrify-core/src/models.rs.
+# Keep in step with PACKAGES in crates/transmogrify-core/src/models.rs (without Qwen3-TTS).
 wanted=(
   speech-enhancement-models/dpdfnet2_48khz_hr.onnx
   https://github.com/arbazsiddiqui/voxlock/releases/download/sherpa-onnx-models/voxlock_enroll.onnx

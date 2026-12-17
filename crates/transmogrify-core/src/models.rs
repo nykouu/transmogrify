@@ -47,6 +47,9 @@ pub fn models_dir() -> PathBuf {
 
 /// True if everything `model` needs exists under `root`.
 pub fn voice_installed(root: &Path, model: VoiceModel) -> bool {
+    if model == VoiceModel::Qwen {
+        return crate::qwen::library().is_some() && missing_qwen_packages(root).is_empty();
+    }
     let folder = root.join(model.folder()).is_dir();
     // The compressed ZipVoice of earlier versions still works.
     let earlier = model == VoiceModel::Zip && root.join(EARLIER_ZIPVOICE).is_dir();
@@ -66,7 +69,7 @@ pub struct ModelPackage {
     /// Path under the sherpa-onnx release downloads (or a complete address):
     /// a `.tar.bz2` archive that unpacks to `name`, or the file itself.
     path: &'static str,
-    /// Download size in bytes.
+    /// Download size in bytes; near enough to show how far along it is.
     pub bytes: u64,
 }
 
@@ -131,6 +134,28 @@ pub const PACKAGES: [ModelPackage; 11] = [
     },
 ];
 
+/// Qwen3-TTS, for computers with a graphics card; offered on its own.
+const QWEN_PACKAGES: [ModelPackage; 2] = [
+    ModelPackage {
+        name: crate::qwen::CODEC,
+        path: "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-tokenizer-12hz-Q8_0.gguf",
+        bytes: 291_200_000,
+    },
+    ModelPackage {
+        name: crate::qwen::TALKER,
+        path: "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-talker-1.7b-base-Q8_0.gguf",
+        bytes: 2_100_000_000,
+    },
+];
+
+/// The parts of Qwen3-TTS that are not installed under `root` yet.
+pub fn missing_qwen_packages(root: &Path) -> Vec<ModelPackage> {
+    QWEN_PACKAGES
+        .into_iter()
+        .filter(|package| !root.join(package.name).is_file())
+        .collect()
+}
+
 /// The packages that are not installed under `root` yet.
 pub fn missing_packages(root: &Path) -> Vec<ModelPackage> {
     PACKAGES
@@ -187,6 +212,12 @@ pub fn download(
         .call()
         .with_context(|| format!("could not download {}", package.name))?;
 
+    // What the server says is exact, if it says anything.
+    let expected = response
+        .header("Content-Length")
+        .and_then(|length| length.parse().ok())
+        .unwrap_or(package.bytes);
+
     let partial = root.join(format!(".partial-{}", package.name));
     let _ = std::fs::remove_dir_all(&partial);
     std::fs::create_dir_all(&partial)?;
@@ -203,7 +234,7 @@ pub fn download(
             let written =
                 std::io::copy(&mut reader, &mut file).context("the download was interrupted")?;
             file.sync_all()?;
-            if written != package.bytes {
+            if written != expected {
                 bail!("the download of {} is incomplete", package.name);
             }
             return std::fs::rename(&unpacked, root.join(package.name))

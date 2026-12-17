@@ -4,7 +4,11 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use transmogrify_core::presets::{ActiveVoice, Preset, PresetStore, PresetVoice, EXPORT_EXTENSION};
+use transmogrify_core::models::{models_dir, voice_installed};
+use transmogrify_core::presets::{
+    ActiveVoice, CloneEngine, Preset, PresetStore, PresetVoice, EXPORT_EXTENSION,
+};
+use transmogrify_core::tts::VoiceModel;
 
 use crate::i18n::tr;
 use crate::window::{activate_voice, refresh, State};
@@ -355,6 +359,33 @@ fn edit(state: &Rc<State>, id: &str) {
         }
         PresetVoice::Cloned => None,
     };
+    // Only worth asking where there is a choice.
+    let engine = (preset.voice == PresetVoice::Cloned
+        && voice_installed(&models_dir(), VoiceModel::Qwen))
+    .then(|| {
+        let row = adw::ComboRow::builder()
+            .title(tr("Made By"))
+            .subtitle(tr(
+                "Qwen3-TTS sounds more natural, but always speaks at its own speed",
+            ))
+            .model(&gtk::StringList::new(&[
+                &tr("Automatic"),
+                &tr("Graphics Card (Qwen3-TTS)"),
+                &tr("Processor (ZipVoice)"),
+            ]))
+            .selected(match preset.engine {
+                CloneEngine::Automatic => 0,
+                CloneEngine::Graphics => 1,
+                CloneEngine::Processor => 2,
+            })
+            .build();
+        // The speed only applies to the processor's voice.
+        let speed = speed.clone();
+        speed.set_sensitive(row.selected() == 2);
+        row.connect_selected_notify(move |row| speed.set_sensitive(row.selected() == 2));
+        list.append(&row);
+        row
+    });
     list.append(&speed);
 
     let save = gtk::Button::builder()
@@ -378,6 +409,13 @@ fn edit(state: &Rc<State>, id: &str) {
             let mut edited = preset.clone();
             edited.name = name.text().trim().to_string();
             edited.speed = speed.value() as f32;
+            if let Some(row) = &engine {
+                edited.engine = match row.selected() {
+                    1 => CloneEngine::Graphics,
+                    2 => CloneEngine::Processor,
+                    _ => CloneEngine::Automatic,
+                };
+            }
             if let Some(row) = &speaker {
                 edited.voice = PresetVoice::Builtin {
                     speaker: row.value() as i32 - 1,

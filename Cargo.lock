@@ -2741,6 +2741,7 @@ dependencies = [
  "anyhow",
  "bzip2 0.4.4",
  "libc",
+ "libloading",
  "log",
  "pipewire",
  "rosc",

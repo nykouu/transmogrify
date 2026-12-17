@@ -1,15 +1,13 @@
 //! Voice backends: text in, speech out.
 //!
-//! Every backend implements [`VoiceBackend`], so the pipeline (and later
-//! the settings) can swap them. Three run in-process on the CPU
-//! through sherpa-onnx:
+//! Every backend implements [`VoiceBackend`], so the pipeline can swap them.
+//! Qwen3-TTS runs on the graphics card, see [`crate::qwen`]. The others run
+//! on the CPU through sherpa-onnx:
 //!
 //! - **ZipVoice** clones a voice from a few seconds of reference audio and
 //!   its transcript. It sounds the most like the sample.
 //! - **Pocket TTS** clones from the audio alone, but less faithfully.
 //! - **Supertonic** has a set of built-in speakers and is very fast.
-//!
-//! The Qwen3-TTS sidecar will be another implementation.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -91,9 +89,24 @@ pub trait VoiceBackend: Send {
     fn capabilities(&self) -> VoiceCaps;
     /// Speaks `text` and returns mono samples at [`Self::sample_rate`].
     fn synthesize(&mut self, text: &str, params: &VoiceParams) -> Result<Vec<f32>>;
+    /// Does what can be done before the first phrase, to speak it sooner.
+    fn prepare(&mut self, _params: &VoiceParams) -> Result<()> {
+        Ok(())
+    }
+    /// Speaks `text` and hands the sound to `sink` as soon as there is some.
+    /// Stops early once `sink` returns false.
+    fn stream(
+        &mut self,
+        text: &str,
+        params: &VoiceParams,
+        sink: &mut dyn FnMut(&[f32]) -> bool,
+    ) -> Result<()> {
+        sink(&self.synthesize(text, params)?);
+        Ok(())
+    }
 }
 
-/// The in-process voice models.
+/// The voice models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VoiceModel {
     /// ZipVoice: the most faithful voice cloning.
@@ -102,17 +115,25 @@ pub enum VoiceModel {
     Pocket,
     /// Supertonic: built-in speakers, fastest.
     Supertonic,
+    /// Qwen3-TTS: the most natural voice cloning. Needs a graphics card.
+    Qwen,
 }
 
 impl VoiceModel {
-    pub const ALL: [VoiceModel; 3] = [VoiceModel::Zip, VoiceModel::Pocket, VoiceModel::Supertonic];
+    pub const ALL: [VoiceModel; 4] = [
+        VoiceModel::Zip,
+        VoiceModel::Pocket,
+        VoiceModel::Supertonic,
+        VoiceModel::Qwen,
+    ];
 
-    /// Name of the model's folder inside the models folder.
+    /// Name of the model's folder (or file) inside the models folder.
     pub fn folder(self) -> &'static str {
         match self {
             VoiceModel::Zip => "sherpa-onnx-zipvoice-distill-zh-en-emilia",
             VoiceModel::Pocket => "sherpa-onnx-pocket-tts-int8-2026-01-26",
             VoiceModel::Supertonic => "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
+            VoiceModel::Qwen => crate::qwen::TALKER,
         }
     }
 
@@ -120,13 +141,14 @@ impl VoiceModel {
     pub fn extra_files(self) -> &'static [&'static str] {
         match self {
             VoiceModel::Zip => &[VOCODER_MODEL, ENGLISH_LEXICON],
+            VoiceModel::Qwen => &[crate::qwen::CODEC],
             VoiceModel::Pocket | VoiceModel::Supertonic => &[],
         }
     }
 
     /// True if it clones and needs the sample's transcript to do so.
     pub fn needs_transcript(self) -> bool {
-        self == VoiceModel::Zip
+        matches!(self, VoiceModel::Zip | VoiceModel::Qwen)
     }
 
     /// Short identifier used on the command line and in settings.
@@ -135,6 +157,7 @@ impl VoiceModel {
             VoiceModel::Zip => "zipvoice",
             VoiceModel::Pocket => "pocket",
             VoiceModel::Supertonic => "supertonic",
+            VoiceModel::Qwen => "qwen",
         }
     }
 
@@ -144,13 +167,19 @@ impl VoiceModel {
 
     /// Loads the model from the models folder.
     /// `light` picks compressed weights where there is a choice.
-    pub fn load(self, models_root: &Path, threads: i32, light: bool) -> Result<SherpaVoice> {
+    pub fn load(
+        self,
+        models_root: &Path,
+        threads: i32,
+        light: bool,
+    ) -> Result<Box<dyn VoiceBackend>> {
         let dir = &models_root.join(self.folder());
-        match self {
-            VoiceModel::Zip => SherpaVoice::zipvoice(dir, models_root, threads, light),
-            VoiceModel::Pocket => SherpaVoice::pocket(dir, threads),
-            VoiceModel::Supertonic => SherpaVoice::supertonic(dir, threads),
-        }
+        Ok(match self {
+            VoiceModel::Zip => Box::new(SherpaVoice::zipvoice(dir, models_root, threads, light)?),
+            VoiceModel::Pocket => Box::new(SherpaVoice::pocket(dir, threads)?),
+            VoiceModel::Supertonic => Box::new(SherpaVoice::supertonic(dir, threads)?),
+            VoiceModel::Qwen => Box::new(crate::qwen::Qwen::load(models_root)?),
+        })
     }
 }
 
@@ -273,7 +302,7 @@ impl VoiceBackend for SherpaVoice {
         VoiceCaps {
             cloning: self.model != VoiceModel::Supertonic,
             speakers: match self.model {
-                VoiceModel::Zip | VoiceModel::Pocket => 0,
+                VoiceModel::Zip | VoiceModel::Pocket | VoiceModel::Qwen => 0,
                 VoiceModel::Supertonic => self.tts.num_speakers(),
             },
         }
@@ -342,6 +371,7 @@ impl VoiceBackend for SherpaVoice {
                 config.num_steps = params.steps.unwrap_or(8).clamp(2, 16);
                 extra.insert("lang".to_string(), serde_json::json!("en"));
             }
+            VoiceModel::Qwen => unreachable!("has a backend of its own"),
         }
         config.extra = Some(extra);
 
@@ -368,11 +398,19 @@ fn engine_speed(wanted: f32, sample_secs: f32, sample_sounds: usize, new_sounds:
 }
 
 /// Loudness every phrase is brought to (RMS of its louder half).
-const TARGET_RMS: f32 = 0.12;
+pub(crate) const TARGET_RMS: f32 = 0.12;
 const PEAK_LIMIT: f32 = 0.95;
 
 /// Gives every phrase and every voice the same loudness, without clipping.
-fn level(samples: &mut [f32], sample_rate: u32) {
+pub(crate) fn level(samples: &mut [f32], sample_rate: u32) {
+    let rms = loudness(samples, sample_rate);
+    if rms >= 1e-4 {
+        amplify(samples, (TARGET_RMS / rms).min(8.0));
+    }
+}
+
+/// RMS of the louder half, so that pauses do not count.
+pub(crate) fn loudness(samples: &[f32], sample_rate: u32) -> f32 {
     let frame = (sample_rate as usize / 50).max(1);
     let mut powers: Vec<f32> = samples
         .chunks(frame)
@@ -380,11 +418,11 @@ fn level(samples: &mut [f32], sample_rate: u32) {
         .collect();
     powers.sort_by(|a, b| b.total_cmp(a));
     powers.truncate(powers.len().div_ceil(2));
-    let rms = (powers.iter().sum::<f32>() / powers.len().max(1) as f32).sqrt();
-    if rms < 1e-4 {
-        return;
-    }
-    let gain = (TARGET_RMS / rms).min(8.0);
+    (powers.iter().sum::<f32>() / powers.len().max(1) as f32).sqrt()
+}
+
+/// Multiplies by `gain` without clipping.
+pub(crate) fn amplify(samples: &mut [f32], gain: f32) {
     for sample in samples {
         // Straight up to 0.7, then rounded off towards the limit.
         let value = *sample * gain;

@@ -28,9 +28,7 @@ use crate::audio::PipelineIo;
 use crate::models::{stt_installed, voice_installed};
 use crate::reference;
 use crate::stt::{PhraseListener, SpeechToText, Transcriber, DEFAULT_PAUSE_SECS};
-use crate::tts::{
-    default_reference, ReferenceClip, SherpaVoice, VoiceBackend, VoiceModel, VoiceParams,
-};
+use crate::tts::{default_reference, ReferenceClip, VoiceBackend, VoiceModel, VoiceParams};
 use crate::SAMPLE_RATE;
 
 /// Which voice model to use, and how.
@@ -49,6 +47,8 @@ pub enum PipelineEvent {
     VoiceReady,
     /// The selected voice could not be loaded or used.
     VoiceFailed(String),
+    /// The graphics card cannot speak; the processor does from now on.
+    GraphicsFailed(String),
     /// The phrase in progress changed. Empty while words are still being
     /// recognized.
     Partial(String),
@@ -154,6 +154,7 @@ impl Pipeline {
                 models_root: models_root.to_path_buf(),
                 threads: voice_threads(),
                 backends: HashMap::new(),
+                no_graphics: false,
                 recognizer,
                 references: Vec::new(),
                 selection: voice,
@@ -404,7 +405,9 @@ struct Speaker {
     models_root: PathBuf,
     threads: i32,
     /// Loaded models stay in memory so switching back is instant.
-    backends: HashMap<(VoiceModel, bool), SherpaVoice>,
+    backends: HashMap<(VoiceModel, bool), Box<dyn VoiceBackend>>,
+    /// Qwen3-TTS failed, so ZipVoice takes over.
+    no_graphics: bool,
     recognizer: Arc<SharedTranscriber>,
     /// Samples as given and as prepared for cloning, most recent last.
     references: Vec<(Option<Arc<ReferenceClip>>, Arc<ReferenceClip>)>,
@@ -427,6 +430,10 @@ impl Speaker {
             match job {
                 Job::SetVoice(selection) => {
                     self.selection = selection;
+                    if self.selection.model != VoiceModel::Qwen {
+                        // Give the graphics memory back; it loads quickly.
+                        self.backends.retain(|key, _| key.0 != VoiceModel::Qwen);
+                    }
                     self.announce_voice();
                 }
                 Job::Speak {
@@ -441,33 +448,35 @@ impl Speaker {
                     let mut first = true;
                     for sentence in sentences(&punctuate(&text)) {
                         let started = Instant::now();
-                        match self.synthesize(&sentence, &selection) {
-                            Ok(samples) => {
-                                if std::mem::take(&mut first) {
-                                    let _ = self.events.send(PipelineEvent::Spoke {
-                                        text: text.clone(),
-                                        latency: heard_at.elapsed(),
-                                        synthesis: started.elapsed(),
-                                    });
-                                }
-                                if !self.play(&samples, typed) {
-                                    break;
-                                }
+                        let result = self.speak(&sentence, &selection, &mut |speaker, samples| {
+                            if std::mem::take(&mut first) {
+                                let _ = speaker.events.send(PipelineEvent::Spoke {
+                                    text: text.clone(),
+                                    latency: heard_at.elapsed(),
+                                    synthesis: started.elapsed(),
+                                });
                             }
+                            speaker.play(samples, typed)
+                        });
+                        match result {
+                            Ok(true) => {}
+                            Ok(false) => break,
                             Err(err) => log::warn!("could not speak “{sentence}”: {err:#}"),
                         }
                     }
                 }
-                Job::Preview { text, voice } => match self.synthesize(&text, &voice) {
-                    Ok(samples) => {
-                        let _ = self.events.send(PipelineEvent::Preview(samples));
-                    }
-                    Err(err) => {
-                        let _ = self
-                            .events
-                            .send(PipelineEvent::VoiceFailed(format!("{err:#}")));
-                    }
-                },
+                Job::Preview { text, voice } => {
+                    let mut all = Vec::new();
+                    let result = self.speak(&text, &voice, &mut |_, samples| {
+                        all.extend_from_slice(samples);
+                        true
+                    });
+                    let event = match result {
+                        Ok(_) => PipelineEvent::Preview(all),
+                        Err(err) => PipelineEvent::VoiceFailed(format!("{err:#}")),
+                    };
+                    let _ = self.events.send(event);
+                }
             }
         }
     }
@@ -475,11 +484,12 @@ impl Speaker {
     /// Loads the selected voice and reports whether it is usable.
     fn announce_voice(&mut self) {
         let selection = self.selection.clone();
-        // Preparing the sample now keeps the first phrase fast.
-        let ready = self
-            .backend(selection.model, selection.params.light)
-            .map(|_| ())
-            .and_then(|()| self.prepared(&selection).map(|_| ()));
+        let mut ready = self.ready(selection.clone());
+        if let (Err(err), VoiceModel::Qwen) = (&ready, selection.model) {
+            let err = format!("{err:#}");
+            self.give_up_graphics(err);
+            ready = self.ready(selection);
+        }
         let event = match ready {
             Ok(()) => PipelineEvent::VoiceReady,
             Err(err) => PipelineEvent::VoiceFailed(format!("{err:#}")),
@@ -487,7 +497,33 @@ impl Speaker {
         let _ = self.events.send(event);
     }
 
-    fn backend(&mut self, model: VoiceModel, light: bool) -> Result<&mut SherpaVoice> {
+    /// Loads what `selection` needs; preparing the sample now keeps the
+    /// first phrase fast.
+    fn ready(&mut self, selection: VoiceSelection) -> Result<()> {
+        let selection = self.possible(selection);
+        self.backend(selection.model, selection.params.light)?;
+        let params = self.prepared(&selection)?;
+        self.backend(selection.model, params.light)?
+            .prepare(&params)
+    }
+
+    /// `selection`, or the same voice spoken by the processor if the
+    /// graphics card cannot.
+    fn possible(&self, mut selection: VoiceSelection) -> VoiceSelection {
+        if selection.model == VoiceModel::Qwen && self.no_graphics {
+            selection.model = VoiceModel::Zip;
+        }
+        selection
+    }
+
+    fn give_up_graphics(&mut self, err: String) {
+        if !std::mem::replace(&mut self.no_graphics, true) {
+            self.backends.retain(|key, _| key.0 != VoiceModel::Qwen);
+            let _ = self.events.send(PipelineEvent::GraphicsFailed(err));
+        }
+    }
+
+    fn backend(&mut self, model: VoiceModel, light: bool) -> Result<&mut dyn VoiceBackend> {
         if !self.backends.contains_key(&(model, light)) {
             if !voice_installed(&self.models_root, model) {
                 bail!("voice model not installed: {}", model.id());
@@ -498,7 +534,8 @@ impl Speaker {
         Ok(self
             .backends
             .get_mut(&(model, light))
-            .expect("inserted above"))
+            .expect("inserted above")
+            .as_mut())
     }
 
     /// The voice settings with the sample ready for cloning: trimmed to its
@@ -538,14 +575,55 @@ impl Speaker {
         Ok(params)
     }
 
-    /// Speaks `text` and returns audio at the pipeline sample rate.
-    fn synthesize(&mut self, text: &str, selection: &VoiceSelection) -> Result<Vec<f32>> {
+    /// Speaks `text` and hands the audio to `sink` at the pipeline sample
+    /// rate, as it is made. Returns false if `sink` had enough.
+    fn speak(
+        &mut self,
+        text: &str,
+        selection: &VoiceSelection,
+        sink: &mut dyn FnMut(&mut Self, &[f32]) -> bool,
+    ) -> Result<bool> {
+        let mut heard = false;
+        let selection = self.possible(selection.clone());
+        let result = self.speak_with(text, &selection, &mut |speaker, samples| {
+            heard = true;
+            sink(speaker, samples)
+        });
+        match result {
+            Err(err) if selection.model == VoiceModel::Qwen => {
+                self.give_up_graphics(format!("{err:#}"));
+                if heard {
+                    // Do not say the beginning twice.
+                    return Err(err);
+                }
+                let selection = self.possible(selection);
+                self.speak_with(text, &selection, sink)
+            }
+            result => result,
+        }
+    }
+
+    fn speak_with(
+        &mut self,
+        text: &str,
+        selection: &VoiceSelection,
+        sink: &mut dyn FnMut(&mut Self, &[f32]) -> bool,
+    ) -> Result<bool> {
         let params = self.prepared(selection)?;
-        let backend = self.backend(selection.model, params.light)?;
-        let samples = backend.synthesize(text, &params)?;
-        let resampler = LinearResampler::create(backend.sample_rate() as i32, SAMPLE_RATE as i32)
+        let rate = self.backend(selection.model, params.light)?.sample_rate();
+        let resampler = LinearResampler::create(rate as i32, SAMPLE_RATE as i32)
             .context("could not create the output resampler")?;
-        Ok(resampler.resample(&samples, true))
+        // Out of the map while it speaks, so that `sink` can use the rest.
+        let key = (selection.model, params.light);
+        let mut backend = self.backends.remove(&key).context("no voice model")?;
+        let mut wanted = true;
+        let result = backend.stream(text, &params, &mut |samples| {
+            wanted = sink(self, &resampler.resample(samples, false));
+            wanted
+        });
+        self.backends.insert(key, backend);
+        result?;
+        Ok(wanted && sink(self, &resampler.resample(&[], true)))
     }
 
     /// Queues audio for the virtual microphone, waiting whenever the queue

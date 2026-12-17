@@ -28,9 +28,7 @@ use transmogrify_core::filters::FilterKind;
 use transmogrify_core::models::{models_dir, stt_installed, voice_installed};
 use transmogrify_core::reference;
 use transmogrify_core::stt::{PhraseListener, SpeechToText, Transcriber, DEFAULT_PAUSE_SECS};
-use transmogrify_core::tts::{
-    default_reference, ReferenceClip, VoiceBackend, VoiceModel, VoiceParams,
-};
+use transmogrify_core::tts::{default_reference, ReferenceClip, VoiceModel, VoiceParams};
 use transmogrify_core::SAMPLE_RATE;
 
 struct Options {

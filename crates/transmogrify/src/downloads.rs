@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
-use transmogrify_core::models::{download, missing_filter_packages, missing_packages, models_dir};
+use transmogrify_core::models::{
+    download, missing_filter_packages, missing_packages, missing_qwen_packages, models_dir,
+};
 
 use crate::i18n::tr;
 use crate::window::State;
@@ -19,14 +21,24 @@ enum Update {
     Finished(Result<(), String>),
 }
 
-/// Offers the missing models: all of them, or only the small ones that
-/// microphone filters need.
-pub fn present(state: &Rc<State>, filters: bool) {
+/// Which models to offer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    /// What recognizes and speaks on the processor, and the filters.
+    Everything,
+    /// The small ones that microphone filters need.
+    Filters,
+    /// The voice for graphics cards.
+    Qwen,
+}
+
+/// Offers the models that are missing.
+pub fn present(state: &Rc<State>, wanted: Wanted) {
     let root = models_dir();
-    let missing = if filters {
-        missing_filter_packages(&root)
-    } else {
-        missing_packages(&root)
+    let missing = match wanted {
+        Wanted::Everything => missing_packages(&root),
+        Wanted::Filters => missing_filter_packages(&root),
+        Wanted::Qwen => missing_qwen_packages(&root),
     };
     if missing.is_empty() {
         state.toast(&tr("The models are already installed"));
@@ -56,15 +68,15 @@ pub fn present(state: &Rc<State>, filters: bool) {
     controls.append(&start);
     let page = adw::StatusPage::builder()
         .icon_name("folder-download-symbolic")
-        .title(if filters {
-            tr("Download Filter Models")
-        } else {
-            tr("Download Voice Models")
+        .title(match wanted {
+            Wanted::Everything => tr("Download Voice Models"),
+            Wanted::Filters => tr("Download Filter Models"),
+            Wanted::Qwen => tr("Download Qwen3-TTS"),
         })
-        .description(if filters {
-            tr("Noise suppression and Voice Lock run on this computer. Their models are downloaded once and kept in your data folder")
-        } else {
-            tr("Speech recognition and the voices run on this computer. Their models are downloaded once and kept in your data folder")
+        .description(match wanted {
+            Wanted::Everything => tr("Speech recognition and the voices run on this computer. Their models are downloaded once and kept in your data folder"),
+            Wanted::Filters => tr("Noise suppression and Voice Lock run on this computer. Their models are downloaded once and kept in your data folder"),
+            Wanted::Qwen => tr("The most natural voices, made on your graphics card. Needs about 3.5 GB of graphics memory while in use"),
         })
         .child(&controls)
         .build();

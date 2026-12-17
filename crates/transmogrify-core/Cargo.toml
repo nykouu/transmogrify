@@ -10,6 +10,7 @@ transmogrify-plugins = { path = "../transmogrify-plugins" }
 anyhow.workspace = true
 bzip2 = "0.4"
 libc = "0.2"
+libloading = "0.8"
 log.workspace = true
 pipewire = { version = "0.10", features = ["v1_0_0"] }
 rosc = "0.11"

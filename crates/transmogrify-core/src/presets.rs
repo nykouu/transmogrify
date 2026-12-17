@@ -19,6 +19,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::models::{models_dir, voice_installed};
 use crate::pipeline::VoiceSelection;
 use crate::tts::{ReferenceClip, VoiceModel, VoiceParams};
 use crate::wav;
@@ -46,6 +47,34 @@ struct Manifest {
     model: String,
 }
 
+/// What speaks for a cloned voice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloneEngine {
+    /// The graphics card if Qwen3-TTS is installed, otherwise the processor.
+    #[default]
+    Automatic,
+    /// ZipVoice.
+    Processor,
+    /// Qwen3-TTS.
+    Graphics,
+}
+
+impl CloneEngine {
+    fn is_automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
+
+    /// The model to use with what is installed under `models_root`.
+    pub fn model(self, models_root: &Path) -> VoiceModel {
+        if self != Self::Processor && voice_installed(models_root, VoiceModel::Qwen) {
+            VoiceModel::Qwen
+        } else {
+            VoiceModel::Zip
+        }
+    }
+}
+
 /// Where a preset's voice comes from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -65,6 +94,9 @@ pub struct Preset {
     pub voice: PresetVoice,
     #[serde(default = "default_speed")]
     pub speed: f32,
+    /// For cloned voices.
+    #[serde(default, skip_serializing_if = "CloneEngine::is_automatic")]
+    pub engine: CloneEngine,
     /// File name of the picture inside the preset folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -78,6 +110,7 @@ fn default_speed() -> f32 {
 }
 
 impl Preset {
+    /// The model every installation has, as exported voices state it.
     pub fn model(&self) -> VoiceModel {
         match self.voice {
             PresetVoice::Cloned => VoiceModel::Zip,
@@ -239,6 +272,7 @@ impl PresetStore {
                 name: name.to_string(),
                 voice,
                 speed,
+                engine: CloneEngine::Automatic,
                 icon,
                 music: None,
             };
@@ -373,10 +407,11 @@ impl PresetStore {
             }
             PresetVoice::Builtin { speaker } => params.speaker = speaker,
         }
-        Ok(VoiceSelection {
-            model: preset.model(),
-            params,
-        })
+        let model = match preset.voice {
+            PresetVoice::Cloned => preset.engine.model(&models_dir()),
+            PresetVoice::Builtin { .. } => preset.model(),
+        };
+        Ok(VoiceSelection { model, params })
     }
 
     /// The voice that was active last time, if it still exists.

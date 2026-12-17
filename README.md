@@ -60,6 +60,16 @@ and voice models (about 1.6 GB in all) are offered once you pick a voice.
 The first build also downloads the prebuilt sherpa-onnx library (about
 25 MB) that runs the models.
 
+### Voices on the graphics card
+
+Voices made from recordings sound more natural, and answer sooner, with
+Qwen3-TTS on a graphics card (NVIDIA or AMD, through Vulkan; about 3.5 GB of
+its memory). The packages do not include it yet. Build its library once with
+`scripts/build-qwen.sh`, restart the app, and download the model in
+**Preferences → Audio**. Cloned voices and the Default Voice then use it; to
+choose for one voice, right-click it and pick **Edit…**. If the graphics card
+fails, the processor takes over. `scripts/spike-qwen.py` measures its speed.
+
 ## Trying it
 
 1. Start the app. The Microphone meter should move when you talk.
@@ -183,7 +193,7 @@ A few things can be overridden with environment variables:
 
 | Variable | Meaning |
 | --- | --- |
-| `TRANSMOGRIFY_VOICE` | Model of the Default Voice: `zipvoice` (default), `pocket` or `supertonic` (faster) |
+| `TRANSMOGRIFY_VOICE` | Model of the Default Voice: `qwen` (default if installed), `zipvoice` (default otherwise), `pocket` or `supertonic` (faster) |
 | `TRANSMOGRIFY_SAMPLE` | A WAV file for the Default Voice to imitate (`zipvoice` and `pocket`) |
 | `TRANSMOGRIFY_SPEAKER` | Speaker number of the Default Voice (`supertonic` only) |
 | `TRANSMOGRIFY_INPUT` | PipeWire node name of the microphone to use, overriding Preferences |
@@ -274,6 +284,7 @@ redistributing a model with the app.
 | VoxLock | Voice Lock | Apache-2.0 |
 | ZipVoice Distill | Voice cloning on the CPU | Apache-2.0 per its model card; trained on the Emilia dataset, so check before commercial use |
 | Vocos 24 kHz | Vocoder for ZipVoice | MIT |
+| Qwen3-TTS, through qwentts.cpp | Optional: cloning on the graphics card | Apache-2.0 (model), MIT (code) |
 | Kyutai Pocket TTS | Alternative cloning, and the default voice’s sample | Weights CC-BY-4.0 |
 | Supertonic 3 | Built-in voices | Weights OpenRAIL-M |
 

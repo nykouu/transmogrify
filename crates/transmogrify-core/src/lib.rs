@@ -11,6 +11,7 @@ pub mod numbers;
 pub mod osc;
 pub mod pipeline;
 pub mod presets;
+pub mod qwen;
 pub mod reference;
 pub mod settings;
 pub mod sounds;

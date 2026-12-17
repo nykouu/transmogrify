@@ -10,7 +10,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use transmogrify_core::models::{models_dir, voice_installed};
 use transmogrify_core::pipeline::VoiceSelection;
-use transmogrify_core::presets::{ActiveVoice, NewVoice};
+use transmogrify_core::presets::{ActiveVoice, CloneEngine, NewVoice};
 use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
 use transmogrify_core::{wav, SAMPLE_RATE};
 
@@ -46,7 +46,8 @@ pub fn present(state: &Rc<State>) {
     let draft = Rc::new(Draft::default());
 
     let root = models_dir();
-    let can_clone = voice_installed(&root, VoiceModel::Zip);
+    let can_clone =
+        voice_installed(&root, VoiceModel::Zip) || voice_installed(&root, VoiceModel::Qwen);
     let can_builtin = voice_installed(&root, VoiceModel::Supertonic);
 
     // ── Step 1: choose a method ───────────────────────────────────────────
@@ -509,7 +510,7 @@ fn cloned_selection(draft: &Draft) -> Option<VoiceSelection> {
     let sample = draft.sample.borrow();
     let audio = sample.as_ref()?;
     Some(VoiceSelection {
-        model: VoiceModel::Zip,
+        model: CloneEngine::default().model(&models_dir()),
         params: VoiceParams {
             reference: Some(Arc::new(ReferenceClip {
                 samples: audio.samples.clone(),

@@ -16,11 +16,12 @@ use transmogrify_core::models::{
 };
 use transmogrify_core::osc::{OscCommand, OscServer, OscStatus};
 use transmogrify_core::pipeline::{Pipeline, PipelineEvent, VoiceSelection};
-use transmogrify_core::presets::{ActiveVoice, Preset, PresetStore};
+use transmogrify_core::presets::{ActiveVoice, CloneEngine, Preset, PresetStore};
 use transmogrify_core::settings::Settings;
 use transmogrify_core::sounds::Soundboard;
 use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
 
+use crate::downloads::Wanted;
 use crate::i18n::tr;
 use crate::processing_view::ProcessingView;
 use crate::shortcuts::Shortcuts;
@@ -165,7 +166,7 @@ impl State {
             match selection.model {
                 VoiceModel::Supertonic => selection.params.steps = Some(4),
                 VoiceModel::Zip => selection.params.light = true,
-                VoiceModel::Pocket => {}
+                VoiceModel::Pocket | VoiceModel::Qwen => {}
             }
         }
         selection
@@ -574,15 +575,21 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
     let download_action = gio::SimpleAction::new("download-models", None);
     download_action.connect_activate({
         let state = state.clone();
-        move |_, _| downloads::present(&state, false)
+        move |_, _| downloads::present(&state, Wanted::Everything)
     });
     window.add_action(&download_action);
     let filters_action = gio::SimpleAction::new("download-filters", None);
     filters_action.connect_activate({
         let state = state.clone();
-        move |_, _| downloads::present(&state, true)
+        move |_, _| downloads::present(&state, Wanted::Filters)
     });
     window.add_action(&filters_action);
+    let qwen_action = gio::SimpleAction::new("download-qwen", None);
+    qwen_action.connect_activate({
+        let state = state.clone();
+        move |_, _| downloads::present(&state, Wanted::Qwen)
+    });
+    window.add_action(&qwen_action);
 
     let tour_action = gio::SimpleAction::new("tour", None);
     tour_action.connect_activate({
@@ -980,6 +987,12 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
                     lost_voice = true;
                     state.toast(&tr(
                         "This voice’s model is not installed. Download it from the menu",
+                    ));
+                }
+                PipelineEvent::GraphicsFailed(message) => {
+                    log::warn!("the graphics card cannot speak: {message}");
+                    state.toast(&tr(
+                        "The graphics card could not speak, so the processor does it now",
                     ));
                 }
                 PipelineEvent::Partial(text) => {
@@ -1396,7 +1409,7 @@ pub fn default_selection() -> VoiceSelection {
     let model = std::env::var("TRANSMOGRIFY_VOICE")
         .ok()
         .and_then(|id| VoiceModel::from_id(&id))
-        .unwrap_or(VoiceModel::Zip);
+        .unwrap_or_else(|| CloneEngine::default().model(&models_dir()));
     let mut params = VoiceParams::default();
     if let Some(path) = std::env::var_os("TRANSMOGRIFY_SAMPLE").filter(|v| !v.is_empty()) {
         match ReferenceClip::read(std::path::Path::new(&path)) {
