@@ -3,3 +3,4 @@
 /out
 *.mo
 .flatpak-builder/
+__pycache__/
