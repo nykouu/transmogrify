@@ -68,6 +68,9 @@ pub struct Preset {
     /// File name of the picture inside the preset folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Background music of this voice. It is not exported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<crate::sounds::Music>,
 }
 
 fn default_speed() -> f32 {
@@ -195,6 +198,7 @@ impl PresetStore {
                 voice,
                 speed,
                 icon,
+                music: None,
             };
             self.save(&preset)?;
             Ok(preset)
@@ -251,7 +255,11 @@ impl PresetStore {
         archive.start_file(MANIFEST_FILE, options)?;
         archive.write_all(toml::to_string_pretty(&manifest)?.as_bytes())?;
         archive.start_file(PRESET_FILE, options)?;
-        archive.write_all(toml::to_string_pretty(preset)?.as_bytes())?;
+        let shared = Preset {
+            music: None,
+            ..preset.clone()
+        };
+        archive.write_all(toml::to_string_pretty(&shared)?.as_bytes())?;
 
         let mut extras = Vec::new();
         if preset.voice == PresetVoice::Cloned {
@@ -405,6 +413,7 @@ fn read_export(source: &Path) -> Result<Export> {
         bail!("the voice has no name");
     }
     preset.speed = preset.speed.clamp(0.5, 2.0);
+    preset.music = None;
 
     let sample = match preset.voice {
         PresetVoice::Cloned => {

@@ -2,7 +2,7 @@
 //! virtual microphone.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use transmogrify_core::audio::AudioEngine;
-use transmogrify_core::sounds::{self, SoundCommand, SoundEvent};
+use transmogrify_core::sounds::{self, Music, SoundCommand, SoundEvent};
 
 use crate::i18n::tr;
 use crate::processing_view::slider_row;
@@ -18,6 +18,7 @@ use crate::window::State;
 
 pub struct SoundsView {
     pub page: gtk::ScrolledWindow,
+    music_group: adw::PreferencesGroup,
     music: adw::ActionRow,
     play_music: gtk::Button,
     remove_music: gtk::Button,
@@ -29,7 +30,12 @@ pub struct SoundsView {
     volume: gtk::Scale,
     hear: adw::SwitchRow,
     pads: RefCell<HashMap<u32, gtk::Button>>,
+    /// Music is wanted, whichever voice is active.
     music_playing: Cell<bool>,
+    /// Widgets are being set for another voice, not by the user.
+    syncing: Cell<bool>,
+    /// Presets whose music settings are not saved yet.
+    unsaved: RefCell<HashSet<String>>,
     save_timer: RefCell<Option<glib::SourceId>>,
 }
 
@@ -63,7 +69,6 @@ impl SoundsView {
         let (music_volume_row, music_volume) = volume_row(&tr("Volume"));
         let music_group = adw::PreferencesGroup::builder()
             .title(tr("Background Music"))
-            .description(tr("Plays under your voice"))
             .build();
         music_group.add(&music);
         music_group.add(&loop_music);
@@ -115,10 +120,8 @@ impl SoundsView {
 
         let (volume_row, volume) = volume_row(&tr("Soundboard Volume"));
         let hear = adw::SwitchRow::builder()
-            .title(tr("Hear Them Yourself"))
-            .subtitle(tr(
-                "Plays sounds and music on your speakers too. Best with headphones",
-            ))
+            .title(tr("Hear Sounds Yourself"))
+            .subtitle(tr("Also while monitoring is off. Best with headphones"))
             .build();
         let options = adw::PreferencesGroup::new();
         options.add(&volume_row);
@@ -146,6 +149,7 @@ impl SoundsView {
             .build();
         Self {
             page,
+            music_group,
             music,
             play_music,
             remove_music,
@@ -158,6 +162,8 @@ impl SoundsView {
             hear,
             pads: RefCell::default(),
             music_playing: Cell::new(false),
+            syncing: Cell::new(false),
+            unsaved: RefCell::default(),
             save_timer: RefCell::default(),
         }
     }
@@ -185,10 +191,7 @@ pub fn connect(state: &Rc<State>) {
     let view = &state.sounds_view;
     {
         let board = state.sounds.borrow();
-        view.loop_music.set_active(board.loop_music);
         view.hear.set_active(board.hear);
-        view.music_volume
-            .set_value(f64::from(board.music_volume) * 100.0);
         view.volume.set_value(f64::from(board.volume) * 100.0);
     }
 
@@ -196,9 +199,14 @@ pub fn connect(state: &Rc<State>) {
     view.loop_music.connect_active_notify({
         let weak = weak.clone();
         move |row| {
-            if let Some(state) = weak.upgrade() {
-                state.sounds.borrow_mut().loop_music = row.is_active();
-                command(&state, SoundCommand::LoopMusic(row.is_active()));
+            if let Some(state) = weak.upgrade().filter(|s| !s.sounds_view.syncing.get()) {
+                let looping = row.is_active();
+                with_music(&state, &active_id(&state), |music| {
+                    if let Some(music) = music {
+                        music.looping = looping;
+                    }
+                });
+                command(&state, SoundCommand::LoopMusic(looping));
                 save_soon(&state);
             }
         }
@@ -218,9 +226,13 @@ pub fn connect(state: &Rc<State>) {
     view.music_volume.connect_value_changed({
         let weak = weak.clone();
         move |scale| {
-            if let Some(state) = weak.upgrade() {
+            if let Some(state) = weak.upgrade().filter(|s| !s.sounds_view.syncing.get()) {
                 let volume = scale.value() as f32 / 100.0;
-                state.sounds.borrow_mut().music_volume = volume;
+                with_music(&state, &active_id(&state), |music| {
+                    if let Some(music) = music {
+                        music.volume = volume;
+                    }
+                });
                 command(&state, SoundCommand::MusicVolume(volume));
                 save_soon(&state);
             }
@@ -249,11 +261,9 @@ pub fn connect(state: &Rc<State>) {
         let weak = weak.clone();
         move |_| {
             if let Some(state) = weak.upgrade() {
-                command(&state, SoundCommand::StopMusic);
                 state.sounds_view.music_playing.set(false);
-                state.sounds.borrow_mut().set_music(None);
-                state.sounds.borrow().save();
-                show_music(&state);
+                let id = active_id(&state);
+                set_music(&state, &id, None);
             }
         }
     });
@@ -302,13 +312,7 @@ pub fn connect(state: &Rc<State>) {
 pub fn configure(state: &State, engine: &AudioEngine) {
     let board = state.sounds.borrow();
     engine.set_hear_sounds(board.hear);
-    for command in [
-        SoundCommand::Volume(board.volume),
-        SoundCommand::MusicVolume(board.music_volume),
-        SoundCommand::LoopMusic(board.loop_music),
-    ] {
-        engine.sound_command(command);
-    }
+    engine.sound_command(SoundCommand::Volume(board.volume));
     drop(board);
     state.sounds_view.music_playing.set(false);
     show_music(state);
@@ -324,13 +328,104 @@ fn save_soon(state: &Rc<State>) {
         move || {
             if let Some(state) = state.upgrade() {
                 state.sounds_view.save_timer.replace(None);
-                state.sounds.borrow().save();
+                save(&state);
             }
         }
     });
     if let Some(old) = state.sounds_view.save_timer.replace(Some(timer)) {
         old.remove();
     }
+}
+
+/// Writes what changed to disk.
+pub fn save(state: &State) {
+    state.sounds.borrow().save();
+    let unsaved = state.sounds_view.unsaved.take();
+    for preset in state.presets.borrow().iter() {
+        if unsaved.contains(&preset.id) {
+            if let Err(err) = state.store.save(preset) {
+                log::error!("could not save the music of {}: {err:#}", preset.id);
+            }
+        }
+    }
+}
+
+// ── The music of each voice ─────────────────────────────────────────────────
+
+/// The voice whose music is shown and played; `None` is the Default Voice.
+fn active_id(state: &State) -> Option<String> {
+    state.active_preset().map(|preset| preset.id)
+}
+
+/// Changes a voice's music. Nothing happens if the voice is gone.
+fn with_music<R>(
+    state: &State,
+    id: &Option<String>,
+    change: impl FnOnce(&mut Option<Music>) -> R,
+) -> Option<R> {
+    match id {
+        Some(id) => {
+            let mut presets = state.presets.borrow_mut();
+            let preset = presets.iter_mut().find(|p| &p.id == id)?;
+            state.sounds_view.unsaved.borrow_mut().insert(id.clone());
+            Some(change(&mut preset.music))
+        }
+        None => Some(change(&mut state.sounds.borrow_mut().music)),
+    }
+}
+
+/// The folder a voice's music lies in.
+fn music_dir(state: &State, id: &Option<String>) -> PathBuf {
+    match id {
+        Some(id) => state.store.folder(id),
+        None => state.sounds.borrow().dir().to_path_buf(),
+    }
+}
+
+/// The active voice's music.
+fn music(state: &State) -> Option<Music> {
+    match state.active_preset() {
+        Some(preset) => preset.music,
+        None => state.sounds.borrow().music.clone(),
+    }
+}
+
+/// Gives a voice other music, or none, and deletes the old file.
+fn set_music(state: &State, id: &Option<String>, new: Option<Music>) {
+    let dir = music_dir(state, id);
+    let kept = new.clone();
+    match with_music(state, id, |music| std::mem::replace(music, new)) {
+        Some(old) => {
+            if let Some(old) = old {
+                let _ = std::fs::remove_file(old.path(&dir));
+            }
+        }
+        // The voice was deleted in the meantime.
+        None => {
+            if let Some(new) = kept {
+                let _ = std::fs::remove_file(new.path(&dir));
+            }
+        }
+    }
+    save(state);
+    voice_changed(state);
+}
+
+/// Goes on with the music of the voice that is active now.
+pub fn voice_changed(state: &State) {
+    let track = music(state);
+    command(
+        state,
+        match track.filter(|_| state.sounds_view.music_playing.get()) {
+            Some(track) => SoundCommand::PlayMusic {
+                path: track.path(&music_dir(state, &active_id(state))),
+                volume: track.volume,
+                looping: track.looping,
+            },
+            None => SoundCommand::StopMusic,
+        },
+    );
+    show_music(state);
 }
 
 // ── Playing ─────────────────────────────────────────────────────────────────
@@ -363,20 +458,16 @@ pub fn stop_sounds(state: &State) {
 /// Plays or pauses the music; `None` toggles.
 pub fn set_music_playing(state: &State, playing: Option<bool>) {
     let playing = playing.unwrap_or(!state.sounds_view.music_playing.get());
-    let path = state.sounds.borrow().music_path();
-    let Some(path) = path.filter(|_| state.engine.borrow().is_some()) else {
+    if music(state).is_none() || state.engine.borrow().is_none() {
         return;
-    };
-    command(
-        state,
-        if playing {
-            SoundCommand::PlayMusic(path)
-        } else {
-            SoundCommand::PauseMusic
-        },
-    );
+    }
     state.sounds_view.music_playing.set(playing);
-    show_music(state);
+    if playing {
+        voice_changed(state);
+    } else {
+        command(state, SoundCommand::PauseMusic);
+        show_music(state);
+    }
 }
 
 /// Applies what the audio side reports. Called about 30 times a second.
@@ -407,7 +498,7 @@ pub fn tick(state: &State) {
                             .iter()
                             .find(|s| s.id == id)
                             .map(|s| s.name.clone()),
-                        None => board.music.as_ref().map(|m| m.name.clone()),
+                        None => music(state).map(|m| m.name),
                     }
                 };
                 match id {
@@ -429,11 +520,29 @@ pub fn tick(state: &State) {
 
 // ── Showing ─────────────────────────────────────────────────────────────────
 
-fn show_music(state: &State) {
+/// Shows the active voice's music.
+pub fn show_music(state: &State) {
     let view = &state.sounds_view;
-    let board = state.sounds.borrow();
-    let playing = view.music_playing.get();
-    match &board.music {
+    let track = music(state);
+    let voice = state
+        .active_preset()
+        .map_or_else(|| tr("Default Voice"), |preset| preset.name);
+    view.music_group
+        .set_description(Some(&glib::markup_escape_text(
+            // Translators: {} is the name of a voice.
+            &tr("Plays with “{}”; each voice has its own. Turn on monitoring to hear it yourself")
+                .replace("{}", &voice),
+        )));
+    view.syncing.set(true);
+    view.loop_music
+        .set_active(track.as_ref().is_none_or(|m| m.looping));
+    view.music_volume
+        .set_value(track.as_ref().map_or(40.0, |m| f64::from(m.volume) * 100.0));
+    view.syncing.set(false);
+    view.loop_music.set_sensitive(track.is_some());
+    view.music_volume.set_sensitive(track.is_some());
+    let playing = view.music_playing.get() && track.is_some();
+    match &track {
         Some(music) => {
             view.music.set_title(&glib::markup_escape_text(&music.name));
             view.music.set_subtitle(&if playing {
@@ -447,7 +556,7 @@ fn show_music(state: &State) {
             view.music.set_subtitle(&tr("Choose an audio file"));
         }
     }
-    view.play_music.set_sensitive(board.music.is_some());
+    view.play_music.set_sensitive(track.is_some());
     view.play_music.set_icon_name(if playing {
         "media-playback-pause-symbolic"
     } else {
@@ -455,7 +564,7 @@ fn show_music(state: &State) {
     });
     let tip = if playing { tr("Pause") } else { tr("Play") };
     view.play_music.set_tooltip_text(Some(&tip));
-    view.remove_music.set_visible(board.music.is_some());
+    view.remove_music.set_visible(track.is_some());
 }
 
 fn show_playing(state: &State, id: u32) {
@@ -608,7 +717,9 @@ fn choose(state: &Rc<State>, music: bool) {
 
 /// Copies files into the soundboard, without blocking the window.
 pub fn add(state: &Rc<State>, paths: Vec<PathBuf>, music: bool) {
-    let dir = state.sounds.borrow().dir().to_path_buf();
+    // The voice may change while files are copied.
+    let voice = if music { active_id(state) } else { None };
+    let dir = music_dir(state, &voice);
     let state = state.clone();
     glib::spawn_future_local(async move {
         for path in paths {
@@ -619,14 +730,7 @@ pub fn add(state: &Rc<State>, paths: Vec<PathBuf>, music: bool) {
             .await;
             match copied {
                 Ok(Ok(file)) if music => {
-                    let was_playing = state.sounds_view.music_playing.get();
-                    command(&state, SoundCommand::StopMusic);
-                    state.sounds_view.music_playing.set(false);
-                    state.sounds.borrow_mut().set_music(Some(file));
-                    if was_playing {
-                        set_music_playing(&state, Some(true));
-                    }
-                    show_music(&state);
+                    set_music(&state, &voice, Some(Music::new(file)));
                 }
                 Ok(Ok(file)) => {
                     state.sounds.borrow_mut().add(file);

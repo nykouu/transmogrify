@@ -136,13 +136,16 @@ virtual microphone, in Passthrough and with a transformed voice.
 - **Add** audio files (WAV, MP3, Ogg Vorbis, FLAC, M4A) or drop them on the tab.
   Click a sound to play it, and again to stop it. Right-click it to rename it,
   change its volume or remove it.
-- **Background Music** plays one file under your voice, over and over if
-  **Loop** is on.
-- **Hear Them Yourself** plays both on your speakers too. Use headphones, or the
-  microphone will pick them up.
-- Mute silences sounds and music for others as well; you still hear them.
+- **Background Music** plays a file under your voice, over and over if **Loop**
+  is on. Each voice has its own music and volume: while music plays, switching
+  voices switches the music too. It stays on in Passthrough until you pause it.
+- You hear the music yourself only while monitoring (the headphones button) is
+  on. Sounds are heard without it too, unless **Hear Sounds Yourself** is off.
+  Use headphones, or the microphone will pick them up.
+- Mute silences sounds and music for others, but not for you.
 
-The files are copied to `~/.local/share/transmogrify/sounds`.
+Sounds are copied to `~/.local/share/transmogrify/sounds`, and music to the
+folder of its voice. Exported voices do not include music.
 
 ### Plugins
 

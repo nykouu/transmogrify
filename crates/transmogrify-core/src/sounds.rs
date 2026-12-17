@@ -42,10 +42,40 @@ pub struct Sound {
     pub volume: f32,
 }
 
+/// Background music of a voice. The file lies in the voice's folder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Music {
     pub name: String,
     file: String,
+    /// 0.0 to 1.0.
+    #[serde(default = "music_volume")]
+    pub volume: f32,
+    #[serde(default = "yes", rename = "loop")]
+    pub looping: bool,
+}
+
+fn music_volume() -> f32 {
+    0.4
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Music {
+    pub fn new(imported: Imported) -> Self {
+        Self {
+            name: imported.name,
+            file: imported.file,
+            volume: music_volume(),
+            looping: true,
+        }
+    }
+
+    /// Where the file is, given the voice's folder.
+    pub fn path(&self, dir: &Path) -> PathBuf {
+        dir.join(&self.file)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,10 +83,9 @@ pub struct Music {
 pub struct Soundboard {
     /// Volume of all sounds, 0.0 to 1.0.
     pub volume: f32,
-    pub music_volume: f32,
-    pub loop_music: bool,
-    /// Play sounds and music on the user's own speakers too.
+    /// Play sounds on the user's own speakers even without monitoring.
     pub hear: bool,
+    /// The music of the Default Voice; presets have their own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub music: Option<Music>,
     #[serde(rename = "sound")]
@@ -69,8 +98,6 @@ impl Default for Soundboard {
     fn default() -> Self {
         Self {
             volume: 0.7,
-            music_volume: 0.4,
-            loop_music: true,
             hear: true,
             music: None,
             sounds: Vec::new(),
@@ -124,10 +151,6 @@ impl Soundboard {
         Some(self.dir.join(&sound.file))
     }
 
-    pub fn music_path(&self) -> Option<PathBuf> {
-        Some(self.dir.join(&self.music.as_ref()?.file))
-    }
-
     /// Adds a sound made with [`import`].
     pub fn add(&mut self, imported: Imported) -> u32 {
         let id = self.sounds.iter().map(|s| s.id).max().unwrap_or(0) + 1;
@@ -138,17 +161,6 @@ impl Soundboard {
             volume: 1.0,
         });
         id
-    }
-
-    /// Uses a file added with [`import`] (or nothing) as background music.
-    pub fn set_music(&mut self, imported: Option<Imported>) {
-        let music = imported.map(|i| Music {
-            name: i.name,
-            file: i.file,
-        });
-        if let Some(old) = std::mem::replace(&mut self.music, music) {
-            let _ = std::fs::remove_file(self.dir.join(old.file));
-        }
     }
 
     pub fn sound_mut(&mut self, id: u32) -> Option<&mut Sound> {
@@ -352,7 +364,11 @@ pub enum SoundCommand {
     Stop(u32),
     StopSounds,
     /// Starts background music, or goes on if this file was paused.
-    PlayMusic(PathBuf),
+    PlayMusic {
+        path: PathBuf,
+        volume: f32,
+        looping: bool,
+    },
     PauseMusic,
     /// Forgets the music, so that it starts over next time.
     StopMusic,
@@ -371,6 +387,10 @@ pub enum SoundEvent {
     /// The sound (or `None`, the music) could not be played.
     Failed(Option<u32>, String),
 }
+
+/// One sample of the sounds and one of the music. They stay apart until the
+/// end because the user may hear only one of them.
+pub(crate) type Pair = (f32, f32);
 
 /// Samples mixed at once (10 ms).
 const BLOCK: usize = SAMPLE_RATE as usize / 100;
@@ -438,21 +458,21 @@ impl Playing {
 struct Mixer {
     sounds: Vec<(u32, Playing)>,
     music: Option<Playing>,
+    /// Music that was replaced and is fading out.
+    fading: Vec<Playing>,
     volume: f32,
-    music_volume: f32,
     loop_music: bool,
     events: mpsc::Sender<SoundEvent>,
 }
 
 impl Mixer {
     fn new(events: mpsc::Sender<SoundEvent>) -> Self {
-        let defaults = Soundboard::default();
         Self {
             sounds: Vec::new(),
             music: None,
-            volume: defaults.volume,
-            music_volume: defaults.music_volume,
-            loop_music: defaults.loop_music,
+            fading: Vec::new(),
+            volume: Soundboard::default().volume,
+            loop_music: true,
             events,
         }
     }
@@ -492,24 +512,28 @@ impl Mixer {
                     sound.wanted = Wanted::Stopped;
                 }
             }
-            SoundCommand::PlayMusic(path) => {
+            SoundCommand::PlayMusic {
+                path,
+                volume,
+                looping,
+            } => {
+                self.loop_music = looping;
                 if let Some(music) = self.music.as_mut().filter(|m| m.track.path == path) {
                     music.wanted = Wanted::Playing;
+                    music.volume = volume;
                     return;
                 }
+                self.fade_out();
                 match Track::open(&path) {
                     Ok(track) => {
                         self.music = Some(Playing {
                             track,
-                            volume: 1.0,
+                            volume,
                             gain: 0.0,
                             wanted: Wanted::Playing,
                         })
                     }
-                    Err(err) => {
-                        self.music = None;
-                        self.failed(None, &err);
-                    }
+                    Err(err) => self.failed(None, &err),
                 }
             }
             SoundCommand::PauseMusic => {
@@ -517,11 +541,7 @@ impl Mixer {
                     music.wanted = Wanted::Paused;
                 }
             }
-            SoundCommand::StopMusic => {
-                if let Some(music) = &mut self.music {
-                    music.wanted = Wanted::Stopped;
-                }
-            }
+            SoundCommand::StopMusic => self.fade_out(),
             SoundCommand::SoundVolume(id, volume) => {
                 for (known, sound) in &mut self.sounds {
                     if *known == id {
@@ -530,22 +550,38 @@ impl Mixer {
                 }
             }
             SoundCommand::Volume(volume) => self.volume = volume,
-            SoundCommand::MusicVolume(volume) => self.music_volume = volume,
+            SoundCommand::MusicVolume(volume) => {
+                if let Some(music) = &mut self.music {
+                    music.volume = volume;
+                }
+            }
             SoundCommand::LoopMusic(on) => self.loop_music = on,
+        }
+    }
+
+    /// Lets go of the current music without a click.
+    fn fade_out(&mut self) {
+        if let Some(mut music) = self.music.take() {
+            music.wanted = Wanted::Stopped;
+            self.fading.push(music);
         }
     }
 
     /// Whether there is anything to mix.
     fn active(&self) -> bool {
         !self.sounds.is_empty()
+            || !self.fading.is_empty()
             || self
                 .music
                 .as_ref()
                 .is_some_and(|m| m.wanted != Wanted::Paused || m.gain != 0.0)
     }
 
-    fn block(&mut self, mix: &mut [f32]) {
+    fn block(&mut self, mix: &mut [f32], music_mix: &mut [f32]) {
         mix.fill(0.0);
+        music_mix.fill(0.0);
+        self.fading
+            .retain_mut(|music| matches!(music.mix(music_mix, 1.0, false), Ok(true)));
         let mut over = Vec::new();
         for (id, sound) in &mut self.sounds {
             match sound.mix(mix, self.volume, false) {
@@ -564,12 +600,10 @@ impl Mixer {
             }
         }
         if let Some(music) = &mut self.music {
-            match music.mix(mix, self.music_volume, self.loop_music) {
+            match music.mix(music_mix, 1.0, self.loop_music) {
                 Ok(true) => {}
                 Ok(false) => {
-                    if music.wanted == Wanted::Playing {
-                        let _ = self.events.send(SoundEvent::MusicEnded);
-                    }
+                    let _ = self.events.send(SoundEvent::MusicEnded);
                     self.music = None;
                 }
                 Err(err) => {
@@ -589,7 +623,7 @@ pub(crate) struct Player {
 }
 
 impl Player {
-    pub(crate) fn start(queue: rtrb::Producer<f32>) -> Result<Self> {
+    pub(crate) fn start(queue: rtrb::Producer<Pair>) -> Result<Self> {
         let (commands, receiver) = mpsc::channel();
         let (sender, events) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -623,8 +657,12 @@ impl Drop for Player {
     }
 }
 
-fn play(mut mixer: Mixer, commands: &mpsc::Receiver<SoundCommand>, mut queue: rtrb::Producer<f32>) {
-    let mut mix = [0.0; BLOCK];
+fn play(
+    mut mixer: Mixer,
+    commands: &mpsc::Receiver<SoundCommand>,
+    mut queue: rtrb::Producer<Pair>,
+) {
+    let (mut mix, mut music) = ([0.0; BLOCK], [0.0; BLOCK]);
     loop {
         // Sleep until there is something to do: a command, or room in the
         // queue again.
@@ -647,9 +685,9 @@ fn play(mut mixer: Mixer, commands: &mpsc::Receiver<SoundCommand>, mut queue: rt
             }
         }
         while mixer.active() && queue.buffer().capacity() - queue.slots() < AHEAD {
-            mixer.block(&mut mix);
-            for sample in mix {
-                let _ = queue.push(sample);
+            mixer.block(&mut mix, &mut music);
+            for pair in mix.into_iter().zip(music) {
+                let _ = queue.push(pair);
             }
         }
     }
@@ -714,7 +752,9 @@ mod tests {
         let mut board = Soundboard::load(home.clone());
         let first = board.add(import(&home, &dir.join("Air Horn!.wav")).unwrap());
         let second = board.add(import(&home, &dir.join("Air Horn!.wav")).unwrap());
-        board.set_music(Some(import(&home, &dir.join("Air Horn!.wav")).unwrap()));
+        board.music = Some(Music::new(
+            import(&home, &dir.join("Air Horn!.wav")).unwrap(),
+        ));
         board.sound_mut(second).unwrap().volume = 0.5;
         board.save();
         let mut again = Soundboard::load(home);
@@ -724,13 +764,12 @@ mod tests {
         let paths = [
             again.sound_path(first).unwrap(),
             again.sound_path(second).unwrap(),
-            again.music_path().unwrap(),
+            again.music.as_ref().unwrap().path(again.dir()),
         ];
         assert!(paths.iter().all(|p| p.is_file()));
         assert!(paths[0] != paths[1] && paths[1] != paths[2]);
         again.remove(first);
-        again.set_music(None);
-        assert!(!paths[0].exists() && paths[1].exists() && !paths[2].exists());
+        assert!(!paths[0].exists() && paths[1].exists() && paths[2].exists());
     }
 
     #[test]
@@ -741,13 +780,19 @@ mod tests {
         let (sender, events) = mpsc::channel();
         let mut mixer = Mixer::new(sender);
         mixer.command(SoundCommand::Volume(1.0));
-        mixer.command(SoundCommand::MusicVolume(1.0));
+        let music = |path: &Path| SoundCommand::PlayMusic {
+            path: path.to_path_buf(),
+            volume: 1.0,
+            looping: true,
+        };
         let run = |mixer: &mut Mixer, blocks: usize| -> Vec<f32> {
-            let mut mix = [0.0; BLOCK];
+            let (mut mix, mut music) = ([0.0; BLOCK], [0.0; BLOCK]);
             (0..blocks)
                 .flat_map(|_| {
-                    mixer.block(&mut mix);
-                    mix
+                    mixer.block(&mut mix, &mut music);
+                    // Only one of them plays at a time here.
+                    assert!(rms(&mix) == 0.0 || rms(&music) == 0.0);
+                    std::array::from_fn::<f32, BLOCK, _>(|i| mix[i] + music[i])
                 })
                 .collect()
         };
@@ -763,20 +808,34 @@ mod tests {
         assert_eq!(events.try_recv(), Ok(SoundEvent::Stopped(7)));
         assert!(!mixer.active());
 
-        mixer.command(SoundCommand::PlayMusic(path.clone()));
+        mixer.command(music(&path));
         let heard = run(&mut mixer, 100);
         assert!((rms(&heard[480..]) - 0.353).abs() < 0.01);
         mixer.command(SoundCommand::PauseMusic);
         run(&mut mixer, 1);
         assert!(!mixer.active());
-        mixer.command(SoundCommand::PlayMusic(path.clone()));
+        mixer.command(music(&path));
         assert!(rms(&run(&mut mixer, 2)) > 0.1);
         mixer.command(SoundCommand::LoopMusic(false));
         run(&mut mixer, 20);
         assert!(!mixer.active());
         assert_eq!(events.try_recv(), Ok(SoundEvent::MusicEnded));
 
-        mixer.command(SoundCommand::PlayMusic(dir.join("gone.wav")));
+        // Changing to another file stops the first one.
+        let other = dir.join("b.wav");
+        tone(&other, 48_000, 0.1);
+        mixer.command(music(&path));
+        run(&mut mixer, 5);
+        mixer.command(music(&other));
+        run(&mut mixer, 2);
+        assert!(mixer.fading.is_empty());
+        assert_eq!(mixer.music.as_ref().unwrap().track.path, other);
+        mixer.command(SoundCommand::StopMusic);
+        run(&mut mixer, 1);
+        assert!(!mixer.active());
+        assert!(events.try_recv().is_err());
+
+        mixer.command(music(&dir.join("gone.wav")));
         assert!(matches!(events.try_recv(), Ok(SoundEvent::Failed(None, _))));
     }
 

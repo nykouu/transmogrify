@@ -166,7 +166,7 @@ struct Shared {
     source: AtomicU8,
     /// Play synthesized speech on the user's own speakers too.
     monitoring: AtomicBool,
-    /// Play the soundboard on the user's own speakers too.
+    /// Play sounds on the user's own speakers even without monitoring.
     hear_sounds: AtomicBool,
     /// Ask the realtime thread to throw away queued synthesized speech.
     flush_voice: AtomicBool,
@@ -231,7 +231,7 @@ impl AudioEngine {
         let (record_tx, record_rx) = rtrb::RingBuffer::<f32>::new(RECORD_CAPACITY);
         let (preview_tx, preview_rx) = rtrb::RingBuffer::<f32>::new(PREVIEW_CAPACITY);
 
-        let (sounds_tx, sounds_rx) = rtrb::RingBuffer::<f32>::new(sounds::QUEUE);
+        let (sounds_tx, sounds_rx) = rtrb::RingBuffer::<sounds::Pair>::new(sounds::QUEUE);
         let player = Player::start(sounds_tx)?;
 
         let (raw_tx, raw_rx) = rtrb::RingBuffer::<f32>::new(RAW_CAPACITY);
@@ -386,7 +386,8 @@ impl AudioEngine {
         self.player.poll_event()
     }
 
-    /// Also plays the soundboard on the user's own speakers.
+    /// Plays sounds (not music) on the user's own speakers even while not
+    /// monitoring.
     pub fn set_hear_sounds(&self, hear: bool) {
         self.shared.hear_sounds.store(hear, Ordering::Relaxed);
     }
@@ -550,7 +551,7 @@ struct LoopRings {
     real: rtrb::Consumer<f32>,
     voice: rtrb::Consumer<f32>,
     preview: rtrb::Consumer<f32>,
-    sounds: rtrb::Consumer<f32>,
+    sounds: rtrb::Consumer<sounds::Pair>,
 }
 
 fn run_loop(
@@ -720,7 +721,7 @@ fn run_loop_inner(
                     // stale plays later.
                     let real = consumer.pop().unwrap_or(0.0);
                     let synthetic = voice.pop().unwrap_or(0.0);
-                    let sound = sound_queue.pop().unwrap_or(0.0);
+                    let (sound, music) = sound_queue.pop().unwrap_or((0.0, 0.0));
                     // In passthrough the real voice is live; typed speech
                     // is mixed in on top of it.
                     let speech = if use_voice {
@@ -730,9 +731,12 @@ fn run_loop_inner(
                     };
                     if monitoring || hear_sounds {
                         // Also while muted, to try things in private.
-                        let speech = if monitoring { speech } else { 0.0 };
-                        let sound = if hear_sounds { sound } else { 0.0 };
-                        let _ = monitor_tx.push(sounds::add(speech, sound));
+                        let heard = if monitoring {
+                            sounds::add(speech, sound + music)
+                        } else {
+                            sounds::add(0.0, sound)
+                        };
+                        let _ = monitor_tx.push(heard);
                     }
                     since_voice = if synthetic.abs() > 0.001 {
                         0
@@ -743,7 +747,7 @@ fn run_loop_inner(
                         0.0
                     } else {
                         voice_peak = voice_peak.max(speech.abs());
-                        sounds::add(speech, sound)
+                        sounds::add(speech, sound + music)
                     };
                     peak = peak.max(value.abs());
                     out.copy_from_slice(&value.to_le_bytes());

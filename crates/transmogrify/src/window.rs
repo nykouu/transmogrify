@@ -663,7 +663,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
             state.tray.replace(None);
             state.osc.replace(None);
             state.processing.borrow().save();
-            state.sounds.borrow().save();
+            sounds_view::save(&state);
             state.pipeline.replace(None);
             state.engine.replace(None);
         }
@@ -1065,11 +1065,13 @@ pub fn activate_preset(state: &State, id: Option<&str>) {
         .map_or_else(|| tr("Default Voice"), |p| p.name);
     osc_send(state, OscStatus::Preset(name));
     presets_view::rebuild(state);
+    sounds_view::voice_changed(state);
     refresh(state);
 }
 
 /// Updates everything that depends on the state except the meters.
 pub fn refresh(state: &State) {
+    sounds_view::show_music(state);
     let widgets = &state.widgets;
     let voice_live = state.source.get() == OutputSource::Voice;
     let preset = state.active_preset();
