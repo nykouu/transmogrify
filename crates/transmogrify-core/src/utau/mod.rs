@@ -2,7 +2,8 @@
 //! speaker's own melody and rhythm.
 //!
 //! UTAU itself, and the resamplers that bend its recordings, run on Windows
-//! only, so this does the same work itself; see [`render`].
+//! only, so this does the same work itself; see [`render`]. DiffSinger banks
+//! (OpenUtau's neural ones) are sung the same way by [`crate::diffsinger`].
 
 pub mod bank;
 pub mod phonemes;
@@ -38,7 +39,7 @@ const MAX_BANK_FILES: usize = 50_000;
 
 /// Copies a voicebank (a folder, or a `.zip` with one) to `to`, which must
 /// not exist yet, and makes sure that it can be used. Returns it opened.
-pub fn install(source: &Path, to: &Path) -> Result<Bank> {
+pub fn install(source: &Path, to: &Path) -> Result<()> {
     install_with(to, |unpacked| {
         if source.is_dir() {
             let mut budget = (MAX_BANK_BYTES, MAX_BANK_FILES);
@@ -50,11 +51,11 @@ pub fn install(source: &Path, to: &Path) -> Result<Bank> {
 }
 
 /// Unpacks the voicebank in the folder `inside` of an archive to `to`.
-pub fn install_from(archive: &Path, inside: &str, to: &Path) -> Result<Bank> {
+pub fn install_from(archive: &Path, inside: &str, to: &Path) -> Result<()> {
     install_with(to, |unpacked| unzip(archive, inside, unpacked))
 }
 
-fn install_with(to: &Path, unpack: impl FnOnce(&Path) -> Result<()>) -> Result<Bank> {
+fn install_with(to: &Path, unpack: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let unpacked = to.with_extension("partial");
     let _ = std::fs::remove_dir_all(&unpacked);
     std::fs::create_dir_all(&unpacked)?;
@@ -63,7 +64,11 @@ fn install_with(to: &Path, unpack: impl FnOnce(&Path) -> Result<()>) -> Result<B
         // The bank may sit in a folder of its own inside.
         let root = bank_root(&unpacked, 0).context("there is no UTAU voicebank in it")?;
         std::fs::rename(&root, to)?;
-        Bank::open(to)
+        if crate::diffsinger::is_bank(to) {
+            crate::diffsinger::DsBank::open(to).map(|_| ())
+        } else {
+            Bank::open(to).map(|_| ())
+        }
     })();
     let _ = std::fs::remove_dir_all(&unpacked);
     if result.is_err() {
@@ -78,6 +83,8 @@ pub struct About {
     pub name: Option<String>,
     /// The picture's file extension (lower case) and contents.
     pub image: Option<(String, Vec<u8>)>,
+    /// A DiffSinger voicebank rather than an UTAU one.
+    pub diffsinger: bool,
 }
 
 /// Reads the name and picture of a voicebank (a folder or a `.zip`) without
@@ -106,7 +113,11 @@ pub fn about(source: &Path) -> Result<About> {
             read(open("character.yaml"), MAX_TEXT).as_deref(),
         );
         let image = image.and_then(|image| image_of(&image, read(open(&image), MAX_IMAGE)));
-        return Ok(About { name, image });
+        return Ok(About {
+            name,
+            image,
+            diffsinger: crate::diffsinger::is_bank(&root),
+        });
     }
     let file =
         std::fs::File::open(source).with_context(|| format!("cannot open {}", source.display()))?;
@@ -146,6 +157,12 @@ pub fn about(source: &Path) -> Result<About> {
             .ok()?;
         (bytes.len() as u64 <= limit).then_some(bytes)
     };
+    let settings = if root.is_empty() {
+        "dsconfig.yaml".to_string()
+    } else {
+        format!("{root}/dsconfig.yaml")
+    };
+    let diffsinger = names.iter().any(|(name, _)| *name == settings);
     let txt = get("character.txt", MAX_TEXT);
     let yaml = get("character.yaml", MAX_TEXT);
     let (name, image) = bank::describe(txt.as_deref(), yaml.as_deref());
@@ -153,7 +170,11 @@ pub fn about(source: &Path) -> Result<About> {
         let bytes = get(&bank::compose(&image), MAX_IMAGE);
         image_of(&image, bytes)
     });
-    Ok(About { name, image })
+    Ok(About {
+        name,
+        image,
+        diffsinger,
+    })
 }
 
 /// An archive entry's name as a plain relative path, if it is one. Older
@@ -314,30 +335,99 @@ struct Word {
     question: bool,
 }
 
+/// A voicebank of either kind.
+enum Voicebank {
+    Utau(Loaded),
+    DiffSinger(DiffSinger),
+}
+
+/// A DiffSinger bank, and the process that sings with it.
+struct DiffSinger {
+    bank: crate::diffsinger::DsBank,
+}
+
+/// DiffSinger banks have no recordings to hear their pitch from; this is in
+/// the middle of most voices' range.
+const DIFFSINGER_PITCH: f32 = 220.0;
+
 pub struct UtauVoice {
     lexicon: Lexicon,
     dictionary: Dictionary,
-    loaded: Option<(PathBuf, Arc<Loaded>)>,
+    models_root: PathBuf,
+    loaded: Option<(PathBuf, Arc<Voicebank>)>,
+    singer: Option<crate::diffsinger::host::RemoteSinger>,
 }
 
 impl UtauVoice {
-    pub fn load(lexicon: &Path) -> Result<Self> {
+    pub fn load(models_root: &Path, lexicon: &Path) -> Result<Self> {
         Ok(Self {
             lexicon: Lexicon::read(lexicon)?,
             dictionary: Dictionary::read(lexicon)?,
+            models_root: models_root.to_path_buf(),
             loaded: None,
+            singer: None,
         })
     }
 
-    fn bank(&mut self, folder: &Path) -> Result<Arc<Loaded>> {
+    fn bank(&mut self, folder: &Path) -> Result<Arc<Voicebank>> {
         if let Some((known, loaded)) = &self.loaded {
             if known == folder {
                 return Ok(loaded.clone());
             }
         }
-        let loaded = Arc::new(Loaded::open(folder)?);
+        let loaded = Arc::new(if crate::diffsinger::is_bank(folder) {
+            Voicebank::DiffSinger(DiffSinger {
+                bank: crate::diffsinger::DsBank::open(folder)?,
+            })
+        } else {
+            Voicebank::Utau(Loaded::open(folder)?)
+        });
         self.loaded = Some((folder.to_path_buf(), loaded.clone()));
         Ok(loaded)
+    }
+
+    /// Sings words with a DiffSinger bank.
+    fn sing(
+        &mut self,
+        ds: &DiffSinger,
+        words: &[Word],
+        line: &dyn Fn(f32) -> f32,
+    ) -> Result<Vec<f32>> {
+        let mut timed = Vec::new();
+        for (number, word) in words.iter().enumerate() {
+            let sounds = ds.bank.sounds(&word.phones);
+            for ((name, _), (start, end)) in
+                sounds
+                    .iter()
+                    .zip(share(&sounds, word.start, word.end, |(_, weight)| *weight))
+            {
+                timed.push(crate::diffsinger::Timed {
+                    name: name.clone(),
+                    start,
+                    end,
+                    word: number,
+                });
+            }
+        }
+        if timed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let score = crate::diffsinger::Score::new(&timed, ds.bank.frame, line);
+        if self.singer.is_none() {
+            self.singer = Some(crate::diffsinger::host::RemoteSinger::start(
+                &self.models_root,
+            )?);
+        }
+        let singer = self.singer.as_mut().expect("started above");
+        let result = singer.sing(&ds.bank.folder, score.clone());
+        if result.is_err() {
+            // Start afresh next time.
+            self.singer = None;
+        }
+        let (rate, samples) = result?;
+        // The silence before the first word was for the networks.
+        let head = score.head(ds.bank.frame, rate).min(samples.len());
+        Ok(bank::resample(&samples[head..], rate, RATE))
     }
 
     /// The words of `text` with their sounds and times.
@@ -695,7 +785,13 @@ impl VoiceBackend for UtauVoice {
             .voicebank
             .as_ref()
             .context("no voicebank was chosen")?;
-        self.bank(&settings.folder).map(|_| ())
+        let loaded = self.bank(&settings.folder)?;
+        if matches!(*loaded, Voicebank::DiffSinger(_)) && self.singer.is_none() {
+            self.singer = Some(crate::diffsinger::host::RemoteSinger::start(
+                &self.models_root,
+            )?);
+        }
+        Ok(())
     }
 
     fn synthesize(&mut self, text: &str, params: &VoiceParams) -> Result<Vec<f32>> {
@@ -708,9 +804,17 @@ impl VoiceBackend for UtauVoice {
         if words.is_empty() {
             return Ok(Vec::new());
         }
-        let notes = notes(&words, loaded.style);
-        let line = melody_line(melody, &words, loaded.natural, &settings);
-        let (mut sound, _) = render::render(&loaded.bank, &notes, &*line)?;
+        let mut sound = match &*loaded {
+            Voicebank::Utau(loaded) => {
+                let notes = notes(&words, loaded.style);
+                let line = melody_line(melody, &words, loaded.natural, &settings);
+                render::render(&loaded.bank, &notes, &*line)?.0
+            }
+            Voicebank::DiffSinger(ds) => {
+                let line = melody_line(melody, &words, DIFFSINGER_PITCH, &settings);
+                self.sing(ds, &words, &*line)?
+            }
+        };
         let peak = sound.iter().fold(0f32, |peak, s| peak.max(s.abs()));
         if peak > 0.0 {
             let gain = (0.7 / peak).min(4.0);
@@ -795,7 +899,11 @@ mod tests {
     #[ignore = "needs a voicebank"]
     fn sings_with_a_real_bank() {
         let var = |name: &str| std::env::var(name).unwrap();
-        let mut voice = UtauVoice::load(Path::new(&var("UTAU_LEXICON"))).unwrap();
+        let mut voice = UtauVoice::load(
+            Path::new(&var("UTAU_LEXICON")).parent().unwrap(),
+            Path::new(&var("UTAU_LEXICON")),
+        )
+        .unwrap();
         let settings = UtauSettings {
             folder: var("UTAU_BANK").into(),
             pitch: std::env::var("UTAU_PITCH")
@@ -811,6 +919,13 @@ mod tests {
         let started = std::time::Instant::now();
         let sound = voice.synthesize(&var("UTAU_TEXT"), &params).unwrap();
         let loaded = voice.loaded.as_ref().unwrap().1.clone();
+        let Voicebank::Utau(loaded) = &*loaded else {
+            println!("sung in {:?}", started.elapsed());
+            if let Ok(out) = std::env::var("UTAU_OUT") {
+                crate::wav::write(Path::new(&out), &sound, RATE).unwrap();
+            }
+            return;
+        };
         let words = voice.words(&var("UTAU_TEXT"), None, 1.0);
         let notes = notes(&words, loaded.style);
         let found: Vec<String> = notes
@@ -846,7 +961,8 @@ mod tests {
             .samples;
         let (text, words) = transcriber.transcribe_timed(&speech);
         println!("{text}\n{words:?}");
-        let mut voice = UtauVoice::load(&models.join(crate::models::ENGLISH_LEXICON)).unwrap();
+        let mut voice =
+            UtauVoice::load(&models, &models.join(crate::models::ENGLISH_LEXICON)).unwrap();
         let settings = UtauSettings {
             folder: var("UTAU_BANK").into(),
             pitch: std::env::var("UTAU_PITCH")
@@ -895,7 +1011,8 @@ mod tests {
         zip.start_file("../evil.txt", options).unwrap();
         zip.start_file("テスト/は\u{3099}.wav", options).unwrap();
         zip.finish().unwrap();
-        let bank = install(&archive, &dir.join("installed")).unwrap();
+        install(&archive, &dir.join("installed")).unwrap();
+        let bank = Bank::open(&dir.join("installed")).unwrap();
         assert_eq!(bank.name.as_deref(), Some("テスト"));
         assert!(
             dir.join("installed/high/oto.ini").is_file() && dir.join("installed/ば.wav").is_file()
@@ -939,7 +1056,7 @@ mod tests {
         std::fs::write(dir.join("oto.ini"), oto).unwrap();
         let lexicon = dir.join("lexicon.txt");
         std::fs::write(&lexicon, "hello || h ə lˈ o ʊ\n").unwrap();
-        let mut voice = UtauVoice::load(&lexicon).unwrap();
+        let mut voice = UtauVoice::load(lexicon.parent().unwrap(), &lexicon).unwrap();
         let mut params = VoiceParams {
             voicebank: Some(Arc::new(UtauSettings {
                 folder: dir.clone(),
@@ -950,6 +1067,9 @@ mod tests {
         };
         voice.prepare(&params).unwrap();
         let loaded = voice.loaded.as_ref().unwrap().1.clone();
+        let Voicebank::Utau(loaded) = &*loaded else {
+            panic!("not an UTAU bank")
+        };
         assert!((loaded.natural - 200.0).abs() < 5.0, "{}", loaded.natural);
         // Typed: about as long as it takes to say.
         let sound = voice.synthesize("hello", &params).unwrap();
@@ -1034,7 +1154,8 @@ mod intelligibility {
     fn recognised_words() {
         let models = PathBuf::from(std::env::var("UTAU_MODELS").unwrap());
         let transcriber = crate::stt::Transcriber::load(&models, 2).unwrap();
-        let mut voice = UtauVoice::load(&models.join(crate::models::ENGLISH_LEXICON)).unwrap();
+        let mut voice =
+            UtauVoice::load(&models, &models.join(crate::models::ENGLISH_LEXICON)).unwrap();
         for bank in std::env::var("UTAU_BANKS").unwrap().split(':') {
             let params = VoiceParams {
                 voicebank: Some(Arc::new(UtauSettings {

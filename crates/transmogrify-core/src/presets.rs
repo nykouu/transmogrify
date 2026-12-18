@@ -272,6 +272,11 @@ impl PresetStore {
         Self { dir }
     }
 
+    /// Whether a voicebank voice sings with a DiffSinger voicebank.
+    pub fn is_diffsinger(&self, id: &str) -> bool {
+        crate::diffsinger::is_bank(&self.folder(id).join(VOICEBANK_DIR))
+    }
+
     pub fn folder(&self, id: &str) -> PathBuf {
         self.dir.join(id)
     }

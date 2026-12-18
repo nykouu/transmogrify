@@ -151,14 +151,14 @@ pub fn present(state: &Rc<State>) {
     if stt_installed(&root) && voice_installed(&root, VoiceModel::Utau) {
         methods.append(&method_row(
             utau_title,
-            tr("Sings what you say, following the melody of your voice"),
+            tr("Sings what you say, following the melody of your voice. UTAU or DiffSinger"),
             "audio-x-generic-symbolic",
             "utau",
         ));
     } else {
         methods.append(&download_row(
             utau_title,
-            tr("Sings what you say, following the melody of your voice. Needs a download"),
+            tr("Sings what you say, following the melody of your voice. UTAU or DiffSinger. Needs a download"),
             "audio-x-generic-symbolic",
             "win.download-models",
         ));
@@ -809,11 +809,21 @@ fn utau_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw:
                     Ok(Ok(about)) => about,
                     Ok(Err(err)) => {
                         log::warn!("not a voicebank: {}: {err:#}", path.display());
-                        state.toast(&tr("That is not a UTAU voicebank"));
+                        state.toast(&tr("That is not a UTAU or DiffSinger voicebank"));
                         return;
                     }
                     Err(_) => return,
                 };
+                if about.diffsinger && !rvc::library(&models_dir()).is_file() {
+                    // It runs on what RVC voices download.
+                    let toast = adw::Toast::builder()
+                        .title(tr("DiffSinger voicebanks need the download for RVC voices"))
+                        .button_label(tr("Download…"))
+                        .action_name("win.download-rvc")
+                        .timeout(0)
+                        .build();
+                    state.widgets.toasts.add_toast(toast);
+                }
                 show_file(&bank_row, &path);
                 if name.text().trim().is_empty() {
                     let fallback = path
@@ -913,7 +923,7 @@ fn utau_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw:
     });
 
     let hint = gtk::Label::builder()
-        .label(tr("Japanese and English (ARPAsing) voicebanks work. Speak English: Japanese voicebanks sing it as Japanese would"))
+        .label(tr("Japanese and English UTAU voicebanks (ARPAsing) work, and DiffSinger voicebanks that bring their own vocoder. Speak English: Japanese voicebanks sing it as Japanese would"))
         .css_classes(["caption", "dimmed"])
         .wrap(true)
         .xalign(0.0)

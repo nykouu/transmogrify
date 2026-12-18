@@ -47,6 +47,7 @@ fn main() -> glib::ExitCode {
     // So does the voice on the graphics card.
     transmogrify_core::qwen_host::run_if_requested();
     transmogrify_core::rvc::host::run_if_requested();
+    transmogrify_core::diffsinger::host::run_if_requested();
     i18n::init();
     glib::set_application_name(&tr("Transmogrify"));
 

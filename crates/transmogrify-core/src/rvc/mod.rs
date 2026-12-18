@@ -19,6 +19,7 @@ use anyhow::{bail, Result};
 use graph::Shape;
 use torch::{Checkpoint, Value};
 
+pub(crate) use engine::ort;
 pub use engine::{Device, Listener, Manner, Runtime, Stream, Voice, BLEND_MS, FRAME};
 pub use index::Index;
 

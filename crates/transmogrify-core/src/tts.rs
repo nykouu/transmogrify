@@ -217,6 +217,7 @@ impl VoiceModel {
             VoiceModel::Supertonic => Box::new(SherpaVoice::supertonic(dir, threads)?),
             VoiceModel::Qwen => Box::new(crate::qwen_host::RemoteQwen::load(models_root)?),
             VoiceModel::Utau => Box::new(crate::utau::UtauVoice::load(
+                models_root,
                 &models_root.join(ENGLISH_LEXICON),
             )?),
             VoiceModel::Cloud => Box::new(crate::cloud::CloudBackend::default()),

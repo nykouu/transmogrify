@@ -183,7 +183,7 @@ fn coarse(hz: f32) -> i64 {
         .clamp(1.0, 255.0) as i64
 }
 
-fn ort(err: impl std::fmt::Display) -> anyhow::Error {
+pub(crate) fn ort(err: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("{err}")
 }
 
@@ -214,6 +214,14 @@ impl Runtime {
             environment,
             device,
         })
+    }
+
+    /// A session for a model file, with no sizes known beforehand.
+    pub(crate) fn open(&self, path: &Path) -> Result<Session> {
+        let model =
+            std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        self.session(&model, &[])
+            .with_context(|| format!("cannot use {}", path.display()))
     }
 
     fn session(&self, model: &[u8], sizes: &[(&str, usize)]) -> Result<Session> {

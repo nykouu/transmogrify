@@ -110,6 +110,24 @@ Choose **New Voice → UTAU Voicebank**, then the voicebank's folder or the
 - Voicebanks with several pitches, `prefix.map` and OpenUtau's
   `character.yaml` work, and so do older ones with Shift-JIS names.
 - Check each voicebank's terms: many allow only personal, noncommercial use.
+
+DiffSinger voicebanks, the neural ones OpenUtau sings with, are added the same
+way and sung the same way: your words, timing and melody, given to the
+voicebank's networks as phonemes, phoneme lengths and a pitch curve.
+
+- English voicebanks sing English; Japanese ones sing it as Japanese would.
+  Where the voicebank has a duration model, it decides how long each sound in
+  a word lasts, and the words keep the times you said them at. Breath and
+  tension come from its variance model.
+- The voicebank must bring its own vocoder (a `dsvocoder` folder, as
+  CHiAKi's does). Voicebanks that name a vocoder to install separately
+  (OpenUtau's dependencies, such as `pc_nsf_hifigan`) are not supported yet.
+- It runs on the ONNX Runtime that RVC voices download, so set those up
+  first. The networks run on the processor, in a process of their own; a
+  sentence takes a second or two.
+  `TRANSMOGRIFY_DIFFSINGER=graphics` tries the graphics card instead.
+- **Pitch** is in semitones above 220 Hz, the middle of most voicebanks'
+  range.
   The voicebank is copied into the voice, and exported voices include it.
 
 ### Classic voices
@@ -408,7 +426,7 @@ redistributing a model with the app.
 | Supertonic 3 | Built-in voices | Weights OpenRAIL-M |
 | SharpVox (code, CMU flite rules, CMUdict) and Whackintalk (code, CMUdict) | Classic voices, built in | MIT and BSD-style; see `THIRD_PARTY_NOTICES.md` |
 | MAME's TMS5100/5110A/5220 tables | TI LPC classic voice, built in | BSD-3-Clause; see `THIRD_PARTY_NOTICES.md` |
-| UTAU voicebanks you add | UTAU voices | Each voicebank’s own terms |
+| UTAU and DiffSinger voicebanks you add | UTAU voices | Each voicebank’s own terms |
 | Online voices | Optional: speaking through a service | Each service’s own terms |
 
 ## Translations

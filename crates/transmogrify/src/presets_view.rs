@@ -148,6 +148,8 @@ pub fn rebuild(state: &State) {
             PresetVoice::Builtin { .. } => tr("Built-in voice"),
             // Translators: a kind of voice; RVC is a name.
             PresetVoice::Rvc { .. } => tr("RVC"),
+            // Translators: a kind of voice; DiffSinger is a name.
+            PresetVoice::Utau { .. } if state.store.is_diffsinger(&preset.id) => tr("DiffSinger"),
             // Translators: a kind of voice; UTAU is a name.
             PresetVoice::Utau { .. } => tr("UTAU"),
             PresetVoice::Cloud(ref voice) => voice.provider.name().to_string(),
@@ -593,7 +595,7 @@ pub fn confirm_import(state: &Rc<State>, path: &std::path::Path) {
         // Translators: {} is the name of a service, such as ElevenLabs.
         PresetVoice::Cloud(ref voice) => tr("This voice speaks through {}, with your own key. What you say is sent there").replace("{}", voice.provider.name()),
         PresetVoice::Classic(_) => tr("This voice is made on your computer, with nothing to download"),
-        PresetVoice::Utau { .. } => tr("This voice sings with a UTAU voicebank. Check that its terms allow how you will use it"),
+        PresetVoice::Utau { .. } => tr("This voice sings with a UTAU or DiffSinger voicebank. Check that its terms allow how you will use it"),
     };
     let dialog = adw::AlertDialog::builder()
         // Translators: {} is the name of a voice.

@@ -7,6 +7,7 @@ pub mod chain;
 pub mod classic;
 pub mod cloud;
 pub mod denoise;
+pub mod diffsinger;
 pub mod filters;
 pub mod live;
 pub mod memory;
