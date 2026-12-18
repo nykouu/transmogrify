@@ -3,7 +3,11 @@
 //! - **SharpVox** (C++, MIT), in the manner of DECtalk: Paul, Betty, Kit…
 //! - **Whackintalk** (ported from TypeScript, MIT), a recreation of the
 //!   MacinTalk voices: Fred, Zarvox, the singing Bells…
+//! - **TI LPC** (our own, with MAME's tables, BSD-3-Clause): SharpVox's
+//!   speech said again by an emulated Texas Instruments speech chip, as in
+//!   the Speak & Spell.
 
+pub mod lpc;
 pub mod macintalk;
 pub mod sharpvox;
 
@@ -20,16 +24,18 @@ pub const SAMPLE_RATE: u32 = macintalk::SAMPLE_RATE;
 pub enum Engine {
     SharpVox,
     Whackintalk,
+    Lpc,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 2] = [Engine::SharpVox, Engine::Whackintalk];
+    pub const ALL: [Engine; 3] = [Engine::SharpVox, Engine::Whackintalk, Engine::Lpc];
 
     /// Its name, which is not translated.
     pub fn name(self) -> &'static str {
         match self {
             Engine::SharpVox => "SharpVox",
             Engine::Whackintalk => "Whackintalk",
+            Engine::Lpc => "TI LPC",
         }
     }
 
@@ -38,6 +44,7 @@ impl Engine {
         match self {
             Engine::SharpVox => sharpvox::VOICES.to_vec(),
             Engine::Whackintalk => macintalk::voices().iter().map(|v| (v.id, v.name)).collect(),
+            Engine::Lpc => lpc::CHIPS.iter().map(|c| (c.id, c.name)).collect(),
         }
     }
 }
@@ -60,6 +67,11 @@ pub struct ClassicBackend {
 
 /// Whackintalk peaks at 0.89; this brings it near the other voices.
 const WHACKINTALK_GAIN: f32 = 0.7;
+/// The SharpVox voice the speech chips say again: its steady, plain voice
+/// suits the chips' few pitches.
+const LPC_SPEAKER: &str = "paul";
+/// The chips' output reaches full scale.
+const LPC_GAIN: f32 = 0.8;
 
 impl VoiceBackend for ClassicBackend {
     fn sample_rate(&self) -> u32 {
@@ -78,8 +90,11 @@ impl VoiceBackend for ClassicBackend {
             .classic
             .as_deref()
             .ok_or_else(|| anyhow!("no classic voice was chosen"))?;
+        if voice.engine == Engine::Lpc && lpc::chip(&voice.voice).is_none() {
+            return Err(anyhow!("there is no speech chip called {}", voice.voice));
+        }
         match voice.engine {
-            Engine::SharpVox => {
+            Engine::SharpVox | Engine::Lpc => {
                 if self.sharpvox.is_none() {
                     let engine = sharpvox::SharpVox::new()?;
                     debug_assert_eq!(engine.sample_rate(), SAMPLE_RATE);
@@ -132,6 +147,21 @@ impl VoiceBackend for ClassicBackend {
                 let mut samples = macintalk::speak(text, v, options);
                 for s in &mut samples {
                     *s *= WHACKINTALK_GAIN;
+                }
+                sink(&samples);
+                Ok(())
+            }
+            Engine::Lpc => {
+                let chip = lpc::chip(&voice.voice).expect("checked by prepare");
+                let engine = self.sharpvox.as_mut().expect("made by prepare");
+                engine.set_voice(LPC_SPEAKER, speed, pitch)?;
+                // The chip is given a sentence at a time: its loudness is
+                // set by the loudest part.
+                let mut said = Vec::new();
+                engine.speak(text, &mut |samples| said.extend_from_slice(samples))?;
+                let mut samples = lpc::speak(&said, SAMPLE_RATE, chip, 0.0);
+                for s in &mut samples {
+                    *s *= LPC_GAIN;
                 }
                 sink(&samples);
                 Ok(())
@@ -209,5 +239,43 @@ mod tests {
         };
         let (low, high) = (pitch_of(&mut backend, 0.0), pitch_of(&mut backend, 12.0));
         assert!((high / low - 2.0).abs() < 0.1, "{low} Hz, then {high} Hz");
+    }
+}
+
+#[cfg(test)]
+mod listen {
+    use super::*;
+    use std::sync::Arc;
+
+    /// Says CLASSIC_TEXT with every speech chip into CLASSIC_OUT-<chip>.wav.
+    #[test]
+    #[ignore]
+    fn chips_say() {
+        let text = std::env::var("CLASSIC_TEXT").unwrap();
+        let out = std::env::var("CLASSIC_OUT").unwrap();
+        let mut backend = ClassicBackend::default();
+        for chip in &lpc::CHIPS {
+            let params = VoiceParams {
+                classic: Some(Arc::new(ClassicVoice {
+                    engine: Engine::Lpc,
+                    voice: chip.id.into(),
+                    pitch: 0.0,
+                })),
+                ..VoiceParams::default()
+            };
+            let samples = backend.synthesize(&text, &params).unwrap();
+            let path = format!("{out}-{}.wav", chip.id);
+            crate::wav::write(std::path::Path::new(&path), &samples, SAMPLE_RATE).unwrap();
+            if let Ok(models) = std::env::var("CLASSIC_MODELS") {
+                let transcriber =
+                    crate::stt::Transcriber::load(std::path::Path::new(&models), 2).unwrap();
+                let heard = transcriber.transcribe(&crate::utau::bank::resample(
+                    &samples,
+                    SAMPLE_RATE,
+                    16_000,
+                ));
+                println!("{}: {heard}", chip.id);
+            }
+        }
     }
 }

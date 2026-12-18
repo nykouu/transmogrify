@@ -599,6 +599,8 @@ fn classic_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> a
             Engine::SharpVox => tr("{} (like DECtalk)").replace("{}", engine.name()),
             // Translators: {} is a name, Whackintalk.
             Engine::Whackintalk => tr("{} (like MacinTalk)").replace("{}", engine.name()),
+            // Translators: {} is a name, TI LPC.
+            Engine::Lpc => tr("{} (like Speak & Spell)").replace("{}", engine.name()),
         })
         .collect();
     let engine_names: Vec<&str> = engines.iter().map(String::as_str).collect();
@@ -707,7 +709,7 @@ fn classic_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> a
     });
 
     let hint = gtk::Label::builder()
-        .label(tr("In typed text, commands change the voice as it speaks: [:rate 250] or [:voice betty] for SharpVox, [[rate 250]] or [[pbas 150]] for Whackintalk"))
+        .label(tr("In typed text, commands change the voice as it speaks: [:rate 250] or [:voice betty] for SharpVox and TI LPC, [[rate 250]] or [[pbas 150]] for Whackintalk"))
         .css_classes(["caption", "dimmed"])
         .wrap(true)
         .xalign(0.0)

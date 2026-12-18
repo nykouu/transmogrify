@@ -123,14 +123,20 @@ download. Choose **New Voice → Classic Voice**:
   Junior, Kathy, Princess, Albert, Zarvox, Trinoids, Whisper, Bahh, Deranged,
   Bubbles, Hysterical, and the singing Bells, Cellos, Good News, Bad News and
   Pipe Organ.
+- **TI LPC**, the sound of Texas Instruments' speech chips: the TMS5100 of
+  the 1978 Speak & Spell, the TMS5110A, and the TMS5220 of the TI-99/4A and
+  arcade games. SharpVox's speech is analysed into the chip's 25 ms frames,
+  rounded to the chip's own tables and played through an emulation of the
+  chip at 8 kHz.
 
 **Pitch** moves the voice up or down in semitones; speed is in the voice's
 settings. In typed text, each engine's own commands work: `[:rate 250]` or
-`[:voice betty]` for SharpVox, `[[rate 250]]`, `[[pbas 150]]` or
+`[:voice betty]` for SharpVox and TI LPC, `[[rate 250]]`, `[[pbas 150]]` or
 `[[emph +]]` for Whackintalk.
 
-Neither is the original program: SharpVox is a new synthesizer built from
-the published research, and Whackintalk rebuilds MacinTalk's method, so both
+None is the original: SharpVox is a new synthesizer built from the
+published research, Whackintalk rebuilds MacinTalk's method, and TI LPC makes
+new speech for the chips rather than playing their recorded words, so all
 sound close rather than identical. See `THIRD_PARTY_NOTICES.md`.
 
 ### Online voices
@@ -401,6 +407,7 @@ redistributing a model with the app.
 | Kyutai Pocket TTS | Alternative cloning, and the default voice’s sample | Weights CC-BY-4.0 |
 | Supertonic 3 | Built-in voices | Weights OpenRAIL-M |
 | SharpVox (code, CMU flite rules, CMUdict) and Whackintalk (code, CMUdict) | Classic voices, built in | MIT and BSD-style; see `THIRD_PARTY_NOTICES.md` |
+| MAME's TMS5100/5110A/5220 tables | TI LPC classic voice, built in | BSD-3-Clause; see `THIRD_PARTY_NOTICES.md` |
 | UTAU voicebanks you add | UTAU voices | Each voicebank’s own terms |
 | Online voices | Optional: speaking through a service | Each service’s own terms |
 
