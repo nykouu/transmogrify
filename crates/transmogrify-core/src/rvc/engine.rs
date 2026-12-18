@@ -722,7 +722,7 @@ mod tests {
         let voice = Voice::load(&runtime, &mut listener, &models, &voice, None, 8).unwrap();
         let speech = crate::wav::read(&var("RVC_SPEECH")).unwrap().samples;
         let mut stream = Stream::new(&voice);
-        for piece in speech.chunks_exact(8 * FRAME).take(40) {
+        for piece in speech.as_chunks::<{ 8 * FRAME }>().0.iter().take(40) {
             stream.take(piece, 8, voice.shape.hop());
         }
         let pitch = listener
@@ -755,7 +755,7 @@ mod tests {
         let speech = crate::wav::read(&var("RVC_SPEECH")).unwrap().samples;
         let mut stream = Stream::new(&voice);
         let mut all = Vec::new();
-        for piece in speech.chunks_exact(8 * FRAME) {
+        for piece in speech.as_chunks::<{ 8 * FRAME }>().0.iter() {
             all.extend(
                 stream
                     .change(&mut listener, &mut voice, manner, piece)
