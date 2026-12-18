@@ -311,7 +311,12 @@ impl Listener {
     fn pitch(&mut self, audio: &[f32]) -> Result<Vec<f32>> {
         let mel = self.mel.of(audio);
         let hidden = run(&mut self.rmvpe, vec![input("mel", [1, 128, HEARD], mel)?])?;
-        Ok(hidden.chunks_exact(360).map(pitch_of).collect())
+        Ok(hidden
+            .as_chunks::<360>()
+            .0
+            .iter()
+            .map(|frame| pitch_of(frame))
+            .collect())
     }
 
     /// What is said, for every second frame.
