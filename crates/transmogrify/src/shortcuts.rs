@@ -20,6 +20,8 @@ use crate::window::{run_command, State};
 const BUS: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.GlobalShortcuts";
+/// The push-to-talk action, which works while its key is held.
+pub const TALK: &str = "talk";
 
 /// Something a key can do.
 pub struct Action {
@@ -77,6 +79,7 @@ pub fn actions(state: &State) -> Vec<Action> {
     };
     let mut list = vec![
         action("mute".into(), tr("Mute"), &["--mute"]),
+        action(TALK.into(), tr("Push to Talk (Hold)"), &["--talk"]),
         action(
             "voice".into(),
             tr("Real or Transformed Voice"),
@@ -204,8 +207,19 @@ pub fn connect(state: &Rc<State>) {
     let subscriptions = vec![
         subscribe("Activated", |state, parameters| {
             let id = parameters.child_value(1).get::<String>();
-            if let Some(command) = id.and_then(|id| OscCommand::from_text(&id)) {
+            let command = match id.as_deref() {
+                // Held, not toggled.
+                Some(TALK) => Some(OscCommand::Talk(Some(true))),
+                Some(id) => OscCommand::from_text(id),
+                None => None,
+            };
+            if let Some(command) = command {
                 run_command(state, command);
+            }
+        }),
+        subscribe("Deactivated", |state, parameters| {
+            if parameters.child_value(1).get::<String>().as_deref() == Some(TALK) {
+                run_command(state, OscCommand::Talk(Some(false)));
             }
         }),
         subscribe("ShortcutsChanged", |state, parameters| {

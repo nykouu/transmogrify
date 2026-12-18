@@ -22,6 +22,8 @@ These control the copy that is already running:
   --sound NAME|NUMBER      Play a sound (1 = first sound)
   --stop-sounds            Stop all sounds
   --music [on|off]         Play or pause the background music
+  --talk [on|off]          With push-to-talk: open (on) or shut (off) the
+                           microphone; neither toggles
   --say TEXT               Speak the text with the transformed voice
   --phrase NUMBER          Speak a quick phrase (1 = first phrase)
 
@@ -40,15 +42,16 @@ pub fn run(args: &[String]) -> Option<glib::ExitCode> {
     let text = match (option, value) {
         ("--toggle-voice", None) => "voice".to_string(),
         ("--stop-sounds", None) => "stop-sounds".to_string(),
-        ("--mute" | "--music", None) => option[2..].to_string(),
-        ("--mute" | "--music" | "--preset" | "--sound" | "--say" | "--phrase", Some(value))
-            if args.len() == 2 =>
-        {
+        ("--mute" | "--music" | "--talk", None) => option[2..].to_string(),
+        (
+            "--mute" | "--music" | "--talk" | "--preset" | "--sound" | "--say" | "--phrase",
+            Some(value),
+        ) if args.len() == 2 => {
             format!("{}/{value}", &option[2..])
         }
         (
-            "--toggle-voice" | "--stop-sounds" | "--mute" | "--music" | "--preset" | "--sound"
-            | "--say" | "--phrase",
+            "--toggle-voice" | "--stop-sounds" | "--mute" | "--music" | "--talk" | "--preset"
+            | "--sound" | "--say" | "--phrase",
             _,
         ) => String::new(),
         _ => return None,

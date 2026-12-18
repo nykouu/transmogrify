@@ -173,6 +173,9 @@ struct Shared {
     /// Loudest processed sample, whatever the virtual microphone carries.
     processed_peak: AtomicU32,
     muted: AtomicBool,
+    /// The microphone is shut (push-to-talk, key not held): the real voice
+    /// and speech recognition hear silence; sounds and typed speech go on.
+    mic_shut: AtomicBool,
     source: AtomicU8,
     /// Play synthesized speech on the user's own speakers too.
     monitoring: AtomicBool,
@@ -340,6 +343,13 @@ impl AudioEngine {
     /// silence).
     pub fn set_muted(&self, muted: bool) {
         self.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Opens or shuts the microphone, for push-to-talk. Unlike muting, what
+    /// the voice says about words already heard, sounds and typed text still
+    /// play.
+    pub fn set_mic_open(&self, open: bool) {
+        self.shared.mic_shut.store(!open, Ordering::Relaxed);
     }
 
     pub fn is_muted(&self) -> bool {
@@ -538,6 +548,9 @@ impl Drop for AudioEngine {
     }
 }
 
+/// How much the microphone opens or shuts per sample: 10 ms in all.
+const MIC_FADE_STEP: f32 = 1.0 / 480.0;
+
 /// Passes captured audio through the chain and on. Runs on its own thread
 /// because models and plugins are too heavy for the realtime callbacks.
 fn process_loop(
@@ -550,6 +563,8 @@ fn process_loop(
     mut record: rtrb::Producer<f32>,
 ) {
     let mut buffer = Vec::new();
+    // How open the microphone is, moved gently to avoid clicks.
+    let mut opening = 1.0f32;
     while !shared.stopping.load(Ordering::Relaxed) {
         while let Ok(command) = commands.try_recv() {
             chain.command(command);
@@ -571,7 +586,14 @@ fn process_loop(
             && shared.since_voice.load(Ordering::Relaxed) < ECHO_HOLD;
         let mut dropped = 0u64;
         let mut peak = 0f32;
+        let open = if shared.mic_shut.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            1.0
+        };
         for value in chain.process(&buffer) {
+            opening += (open - opening).clamp(-MIC_FADE_STEP, MIC_FADE_STEP);
+            let value = value * opening;
             peak = peak.max(value.abs());
             if real.push(value).is_err() {
                 dropped += 1;

@@ -25,6 +25,8 @@ pub struct Settings {
     pub tour_done: bool,
     /// Trade a little voice quality for speed.
     pub light_mode: bool,
+    /// The microphone is only on while the push-to-talk key is held.
+    pub push_to_talk: bool,
     /// Show an icon in the system tray.
     pub tray: bool,
     /// Start without showing the window when started at login.
@@ -61,6 +63,7 @@ impl Default for Settings {
             fall_back_to_microphone: false,
             tour_done: false,
             light_mode: false,
+            push_to_talk: false,
             tray: false,
             start_hidden: true,
             notifications: true,

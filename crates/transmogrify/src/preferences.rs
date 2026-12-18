@@ -23,6 +23,7 @@ pub fn present(state: &Rc<State>) {
     let input_group = adw::PreferencesGroup::builder().title(tr("Input")).build();
     input_group.add(&microphone);
     input_group.add(&pause_row(state));
+    input_group.add(&push_to_talk_row(state));
     page.add(&input_group);
 
     // ── Performance ───────────────────────────────────────────────────────
@@ -69,6 +70,27 @@ pub fn present(state: &Rc<State>) {
         move |_| state.shortcuts.connect_changed(None)
     });
     dialog.present(Some(&state.widgets.window));
+}
+
+/// Push-to-talk: the microphone is only on while a key is held.
+fn push_to_talk_row(state: &Rc<State>) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title(tr("Push to Talk"))
+        .subtitle(tr(
+            "The microphone is only on while you hold the Push to Talk key, set in Shortcuts",
+        ))
+        .active(state.settings.borrow().push_to_talk)
+        .build();
+    row.connect_active_notify({
+        let state = state.clone();
+        move |row| {
+            state.settings.borrow_mut().push_to_talk = row.is_active();
+            state.settings.borrow().save();
+            crate::window::set_talking(&state, false);
+            crate::window::apply_talk(&state);
+        }
+    });
+    row
 }
 
 /// Starting at login and the tray icon.
@@ -400,18 +422,26 @@ fn osc_page(state: &Rc<State>) -> adw::PreferencesPage {
 
     let vrchat = adw::SwitchRow::builder()
         .title(tr("VRChat"))
-        .subtitle(tr("Uses VRChat’s ports, follows its mute and an avatar parameter named TransmogrifyPreset"))
+        .subtitle(tr(
+            "Follows VRChat’s mute and an avatar parameter named TransmogrifyPreset",
+        ))
         .active(osc.vrchat)
         .build();
     let chatbox = adw::SwitchRow::builder()
         .title(tr("Show Speech in Chatbox"))
         .active(osc.vrchat_chatbox)
         .build();
+    let query = adw::SwitchRow::builder()
+        .title(tr("Work Beside Other OSC Tools"))
+        .subtitle(tr("VRChat finds Transmogrify on the network (OSCQuery). Off, Transmogrify takes VRChat’s port 9001 for itself"))
+        .active(osc.vrchat_query)
+        .build();
     let profiles = adw::PreferencesGroup::builder()
         .title(tr("Profiles"))
         .build();
     profiles.add(&vrchat);
     profiles.add(&chatbox);
+    profiles.add(&query);
     page.add(&profiles);
 
     // Controls that do not apply are hidden or greyed out.
@@ -423,7 +453,7 @@ fn osc_page(state: &Rc<State>) -> adw::PreferencesPage {
             host.clone(),
             send.clone(),
         );
-        let (vrchat, chatbox) = (vrchat.clone(), chatbox.clone());
+        let (vrchat, chatbox, query) = (vrchat.clone(), chatbox.clone(), query.clone());
         move |apply: bool| {
             let on = enabled.is_active();
             let game = vrchat.is_active();
@@ -436,8 +466,10 @@ fn osc_page(state: &Rc<State>) -> adw::PreferencesPage {
                 row.set_sensitive(on && !game);
             }
             vrchat.set_sensitive(on);
-            chatbox.set_visible(game);
-            chatbox.set_sensitive(on);
+            for row in [&chatbox, &query] {
+                row.set_visible(game);
+                row.set_sensitive(on);
+            }
             if !apply {
                 return;
             }
@@ -449,13 +481,14 @@ fn osc_page(state: &Rc<State>) -> adw::PreferencesPage {
                 settings.osc.send_port = send.value() as u16;
                 settings.osc.vrchat = game;
                 settings.osc.vrchat_chatbox = chatbox.is_active();
+                settings.osc.vrchat_query = query.is_active();
                 settings.save();
             }
             crate::window::start_osc(&state);
         }
     });
     update(false);
-    for row in [&enabled, &vrchat, &chatbox] {
+    for row in [&enabled, &vrchat, &chatbox, &query] {
         let update = update.clone();
         row.connect_active_notify(move |_| update(true));
     }

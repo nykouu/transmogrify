@@ -13,6 +13,7 @@
 //! | `/transmogrify/say` | string | Speak the text |
 //! | `/transmogrify/sound` | int (0 = stop all, 1 = first sound) or name | Play or stop a sound |
 //! | `/transmogrify/music` | bool, or none to toggle | Play or pause the music |
+//! | `/transmogrify/talk` | bool, or none to toggle | Push-to-talk key held or let go |
 //!
 //! | Outgoing | Argument | When |
 //! | --- | --- | --- |
@@ -55,6 +56,9 @@ pub struct OscSettings {
     /// With the VRChat profile: show recognized and typed text in the
     /// chatbox.
     pub vrchat_chatbox: bool,
+    /// With the VRChat profile: be found by VRChat through OSCQuery, on a
+    /// port of our own, instead of taking port 9001 from other tools.
+    pub vrchat_query: bool,
 }
 
 impl Default for OscSettings {
@@ -66,6 +70,7 @@ impl Default for OscSettings {
             send_port: 9011,
             vrchat: false,
             vrchat_chatbox: true,
+            vrchat_query: true,
         }
     }
 }
@@ -112,6 +117,9 @@ pub enum OscCommand {
     Music(Option<bool>),
     /// VRChat's own mute state changed.
     GameMuted(bool),
+    /// The push-to-talk key is held (`Some(true)`) or let go; `None`
+    /// toggles.
+    Talk(Option<bool>),
 }
 
 impl OscCommand {
@@ -135,6 +143,7 @@ impl OscCommand {
             "mute" => switch.map(Self::Mute),
             "voice" => switch.map(Self::UseVoice),
             "music" => switch.map(Self::Music),
+            "talk" => switch.map(Self::Talk),
             "stop-sounds" if value.is_none() => Some(Self::Sound(0)),
             "preset" => Some(match number {
                 Some(index) => Self::PresetIndex(index),
@@ -208,6 +217,7 @@ pub fn parse(message: &OscMessage, vrchat: bool) -> Option<OscCommand> {
             _ => None,
         },
         "/transmogrify/music" => Some(OscCommand::Music(first.and_then(as_bool))),
+        "/transmogrify/talk" => Some(OscCommand::Talk(first.and_then(as_bool))),
         "/avatar/parameters/MuteSelf" if vrchat => Some(OscCommand::GameMuted(as_bool(first?)?)),
         address if vrchat => {
             let parameter = address.strip_prefix("/avatar/parameters/")?;
@@ -270,6 +280,70 @@ pub fn encode(status: &OscStatus, settings: &OscSettings) -> Vec<OscMessage> {
     messages
 }
 
+/// What other OSC programs see Transmogrify as.
+const SERVICE_NAME: &str = "Transmogrify";
+
+/// Makes Transmogrify findable by VRChat through OSCQuery: an OSC port and a
+/// small web server of its own, announced with mDNS. VRChat sends avatar
+/// parameters to every program found this way, so several can listen.
+/// Runs until `stop` is set.
+fn announce(stop: Arc<AtomicBool>, tx: mpsc::Sender<OscCommand>) -> Result<JoinHandle<()>> {
+    let (ready_tx, ready) = mpsc::channel::<Result<()>>();
+    let thread = std::thread::Builder::new()
+        .name("transmogrify-oscquery".into())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(err) => {
+                    let _ = ready_tx.send(Err(err.into()));
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                let registered = async {
+                    let osc = vrchat_osc::VRChatOsc::new(None).await?;
+                    let root = vrchat_osc::models::OscRootNode::new().with_avatar();
+                    osc.register(SERVICE_NAME, root, move |packet| {
+                        for message in flatten(packet) {
+                            if let Some(command) = parse(&message, true) {
+                                let _ = tx.send(command);
+                            }
+                        }
+                    })
+                    .await?;
+                    anyhow::Ok(osc)
+                }
+                .await;
+                let osc = match registered {
+                    Ok(osc) => {
+                        let _ = ready_tx.send(Ok(()));
+                        osc
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                        return;
+                    }
+                };
+                while !stop.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                osc.shutdown().await;
+            });
+        })
+        .context("could not start the OSCQuery thread")?;
+    match ready.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(())) => Ok(thread),
+        Ok(Err(err)) => {
+            let _ = thread.join();
+            Err(err.context("VRChat cannot find Transmogrify through OSCQuery"))
+        }
+        Err(_) => Err(anyhow!("OSCQuery took too long to start")),
+    }
+}
+
 /// A running OSC endpoint. Dropping it closes the socket.
 pub struct OscServer {
     settings: OscSettings,
@@ -278,13 +352,34 @@ pub struct OscServer {
     commands: mpsc::Receiver<OscCommand>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// Announces Transmogrify to VRChat, with the VRChat profile.
+    query: Option<JoinHandle<()>>,
 }
 
 impl OscServer {
     /// Starts listening. Fails if the port is taken (with the VRChat
     /// profile that usually means another OSC tool is running).
     pub fn start(settings: OscSettings) -> Result<Self> {
-        let port = settings.listen_port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, commands) = mpsc::channel();
+        // VRChat finds us and sends to a port of our own; this socket only
+        // sends, unless OSCQuery cannot be used.
+        let query = if settings.vrchat && settings.vrchat_query {
+            match announce(stop.clone(), tx.clone()) {
+                Ok(thread) => Some(thread),
+                Err(err) => {
+                    log::warn!("{err:#}; listening on port {VRCHAT_SEND_PORT} instead");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let port = if query.is_some() {
+            0
+        } else {
+            settings.listen_port()
+        };
         let socket = UdpSocket::bind(("127.0.0.1", port))
             .with_context(|| format!("OSC port {port} is in use by another program"))?;
         socket.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -295,8 +390,6 @@ impl OscServer {
             .and_then(|mut addrs| addrs.next())
             .ok_or_else(|| anyhow!("cannot resolve the OSC target {host}:{send_port}"))?;
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, commands) = mpsc::channel();
         let thread = {
             let socket = socket.try_clone()?;
             let stop = stop.clone();
@@ -331,7 +424,14 @@ impl OscServer {
             commands,
             stop,
             thread: Some(thread),
+            query,
         })
+    }
+
+    /// Whether VRChat can find Transmogrify through OSCQuery, instead of
+    /// it listening on VRChat's port.
+    pub fn found_by_query(&self) -> bool {
+        self.query.is_some()
     }
 
     /// Next command from another program, if any.
@@ -352,7 +452,10 @@ impl OscServer {
 impl Drop for OscServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
+        for thread in [self.thread.take(), self.query.take()]
+            .into_iter()
+            .flatten()
+        {
             let _ = thread.join();
         }
     }
@@ -395,6 +498,21 @@ mod tests {
             addr: addr.into(),
             args,
         }
+    }
+
+    #[test]
+    fn push_to_talk_commands() {
+        assert_eq!(
+            OscCommand::from_text("talk/on"),
+            Some(OscCommand::Talk(Some(true)))
+        );
+        assert_eq!(OscCommand::from_text("talk"), Some(OscCommand::Talk(None)));
+        let p = |args| parse(&msg("/transmogrify/talk", args), false);
+        assert_eq!(
+            p(vec![OscType::Bool(false)]),
+            Some(OscCommand::Talk(Some(false)))
+        );
+        assert_eq!(p(vec![]), Some(OscCommand::Talk(None)));
     }
 
     #[test]
@@ -512,5 +630,78 @@ mod tests {
         let (size, _) = client.recv_from(&mut buffer).unwrap();
         let (_, packet) = rosc::decoder::decode_udp(&buffer[..size]).unwrap();
         assert_eq!(flatten(packet)[0].addr, "/transmogrify/muted");
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    /// Needs a network with multicast, as VRChat does.
+    #[test]
+    #[ignore]
+    fn vrchat_finds_us_through_oscquery() {
+        let server = OscServer::start(OscSettings {
+            enabled: true,
+            vrchat: true,
+            ..OscSettings::default()
+        })
+        .unwrap();
+        assert!(server.found_by_query());
+        // Another program, as VRChat would, finds the service and sends to it.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let address = runtime.block_on(async {
+            let finder = vrchat_osc::VRChatOsc::new(None).await.unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            finder
+                .on_connect(move |service| match service {
+                    vrchat_osc::ServiceType::Osc(service)
+                        if service.name().eq_ignore_ascii_case(SERVICE_NAME) =>
+                    {
+                        let _ = tx.send(service.addr());
+                    }
+                    vrchat_osc::ServiceType::OscQuery(service)
+                        if service.name().eq_ignore_ascii_case(SERVICE_NAME) =>
+                    {
+                        let url = format!("http://{}/?HOST_INFO", service.addr());
+                        let info = ureq::get(&url).call().unwrap().into_string().unwrap();
+                        println!("{info}");
+                    }
+                    _ => {}
+                })
+                .await;
+            let mut found = None;
+            for _ in 0..100 {
+                if let Ok(address) = rx.try_recv() {
+                    found = Some(address);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let address = found.expect("the service was not found");
+            let message = OscMessage {
+                addr: format!("/avatar/parameters/{VRCHAT_PRESET_PARAMETER}"),
+                args: vec![OscType::Int(3)],
+            };
+            finder
+                .send_to_addr(OscPacket::Message(message), address)
+                .await
+                .unwrap();
+            finder.shutdown().await;
+            address
+        });
+        println!("found at {address}");
+        let mut command = None;
+        for _ in 0..50 {
+            command = server.poll_command();
+            if command.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(command, Some(OscCommand::PresetIndex(3)));
     }
 }

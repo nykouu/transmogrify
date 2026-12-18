@@ -280,6 +280,17 @@ TRANSMOGRIFY_SAMPLE=~/my-character.wav cargo run --release -p transmogrify
 
 ## Keys that work in other apps
 
+### Push to talk
+
+Turn on **Preferences → Audio → Push to Talk** and choose a key for **Push to
+Talk (Hold)** in Shortcuts: the microphone is then only on while the key is
+held. Sounds, typed text and what the voice is still saying about words heard
+before you let go carry on. Without the portal, tie the key's press to
+`transmogrify --talk on` and its release to `transmogrify --talk off` (Sway:
+`bindsym --release`, Hyprland: `bindr`); `--talk` alone toggles.
+
+### Choosing keys
+
 **Preferences → Shortcuts** lists everything a key can do: mute, switch between
 your real and the transformed voice, pick a voice, play a sound or the music,
 and speak a quick phrase. **Choose Keys…** opens your desktop's own dialog (it
@@ -295,6 +306,7 @@ transmogrify --toggle-voice
 transmogrify --preset Gremlin       # or a number, see below
 transmogrify --sound "Air Horn"     # --stop-sounds stops them all
 transmogrify --music
+transmogrify --talk on              # push to talk: on while held, off when let go
 transmogrify --say "Be right back"
 transmogrify --phrase 1
 ```
@@ -313,6 +325,7 @@ Turn it on in Preferences › OSC. By default Transmogrify listens on UDP port
 | `/transmogrify/phrase` | int (1 = first quick phrase) | Speak a quick phrase |
 | `/transmogrify/sound` | int (1 = first sound, 0 = stop all) or a name | Play a sound |
 | `/transmogrify/music` | bool, or nothing to toggle | Play or pause the music |
+| `/transmogrify/talk` | bool, or nothing to toggle | Push to talk: microphone on or off |
 
 | Transmogrify sends | Argument |
 | --- | --- |
@@ -322,11 +335,16 @@ Turn it on in Preferences › OSC. By default Transmogrify listens on UDP port
 | `/transmogrify/source` | `"voice"` or `"real"` |
 | `/transmogrify/muted` | bool |
 
-The **VRChat** profile is optional. It switches to VRChat's ports (listen on
-9001, send to 9000), silences the microphone while you are muted in game,
-shows the transcript in the chatbox (can be turned off), and switches voices from an
-Int avatar parameter named `TransmogrifyPreset` (same numbers as above). Only one program can listen
-on port 9001, so it cannot run beside another VRChat OSC tool yet.
+The **VRChat** profile is optional. It sends to VRChat's port 9000, silences
+the microphone while you are muted in game, shows the transcript in the
+chatbox (can be turned off), and switches voices from an Int avatar parameter
+named `TransmogrifyPreset` (same numbers as above).
+
+VRChat finds Transmogrify through OSCQuery (announced with mDNS on your
+network) and sends to a port of its own, so it works beside other VRChat OSC
+tools such as VRCFaceTracking. If that cannot work (no network, or
+**Work Beside Other OSC Tools** is off), Transmogrify listens on VRChat's port
+9001 instead, which only one program can do.
 
 ## Measuring latency
 

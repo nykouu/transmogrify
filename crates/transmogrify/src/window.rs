@@ -28,6 +28,7 @@ use crate::downloads::Wanted;
 use crate::i18n::tr;
 use crate::processing_view::ProcessingView;
 use crate::shortcuts::Shortcuts;
+use crate::shortcuts::TALK;
 use crate::sounds_view::SoundsView;
 use crate::tray::{Tray, TrayCommand, TrayState, RECENT};
 use crate::{
@@ -83,6 +84,8 @@ pub struct State {
     announced: RefCell<Option<TrayState>>,
     /// VRChat reports the user muted in game.
     game_muted: Cell<bool>,
+    /// The push-to-talk key is held.
+    talking: Cell<bool>,
     /// The virtual microphone carried sound at the last check.
     speaking: Cell<bool>,
     quiet_ticks: Cell<u32>,
@@ -134,6 +137,12 @@ pub struct Widgets {
 impl State {
     pub fn toast(&self, message: &str) {
         self.widgets.toasts.add_toast(adw::Toast::new(message));
+    }
+
+    /// Whether the microphone is on: always, unless push-to-talk is on and
+    /// its key is not held.
+    pub fn mic_open(&self) -> bool {
+        !self.settings.borrow().push_to_talk || self.talking.get()
     }
 
     pub fn active_preset(&self) -> Option<Preset> {
@@ -516,6 +525,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         osc: RefCell::new(None),
         shortcuts: Shortcuts::default(),
         game_muted: Cell::new(false),
+        talking: Cell::new(false),
         speaking: Cell::new(false),
         quiet_ticks: Cell::new(0),
         voice_status: Cell::new(VoiceStatus::Off),
@@ -704,6 +714,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
             match AudioEngine::start(audio_config(&state)) {
                 Ok(engine) => {
                     engine.set_muted(state.muted.get() || state.game_muted.get());
+                    engine.set_mic_open(state.mic_open());
                     engine.set_monitoring(monitor.is_active());
                     sounds_view::configure(&state, &engine);
                     start_pipeline(&state, &engine);
@@ -1250,6 +1261,21 @@ pub fn set_muted(state: &State, muted: bool) {
 fn apply_mute(state: &State) {
     if let Some(engine) = state.engine.borrow().as_ref() {
         engine.set_muted(state.muted.get() || state.game_muted.get());
+        engine.set_mic_open(state.mic_open());
+    }
+}
+
+/// Applies a change of the push-to-talk setting.
+pub fn apply_talk(state: &State) {
+    apply_mute(state);
+    refresh(state);
+}
+
+/// Opens or shuts the microphone for push-to-talk.
+pub fn set_talking(state: &State, talking: bool) {
+    if state.talking.replace(talking) != talking {
+        apply_mute(state);
+        refresh(state);
     }
 }
 
@@ -1262,8 +1288,14 @@ pub fn start_osc(state: &State) {
     if !settings.enabled {
         return;
     }
+    let wants_query = settings.vrchat && settings.vrchat_query;
     match OscServer::start(settings) {
         Ok(server) => {
+            if wants_query && !server.found_by_query() {
+                state.toast(&tr(
+                    "VRChat cannot find Transmogrify on this network, so it uses port 9001",
+                ));
+            }
             state.osc.replace(Some(server));
         }
         Err(err) => {
@@ -1387,6 +1419,9 @@ pub fn run_command(state: &State, command: OscCommand) {
         OscCommand::GameMuted(muted) => {
             state.game_muted.set(muted);
             apply_mute(state);
+        }
+        OscCommand::Talk(talking) => {
+            set_talking(state, talking.unwrap_or(!state.talking.get()));
         }
     }
 }
@@ -1563,6 +1598,13 @@ fn footer_text(state: &State, engine: &AudioEngine) -> String {
     }
     if state.muted.get() {
         return tr("Muted");
+    }
+    if !state.mic_open() {
+        return match state.shortcuts.key(TALK) {
+            // Translators: {} is a key, such as Ctrl+Space.
+            Some(key) => tr("Hold {} to talk").replace("{}", &key),
+            None => tr("Push to talk: the microphone is off"),
+        };
     }
     match (state.source.get(), state.latency.get()) {
         (OutputSource::Voice, Some(latency)) => {
