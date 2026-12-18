@@ -36,4 +36,5 @@ package() {
     cd "$pkgname-$pkgver"
     ./install.sh --prefix /usr --destdir "$pkgdir"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 THIRD_PARTY_NOTICES.md "$pkgdir/usr/share/doc/$pkgname/THIRD_PARTY_NOTICES.md"
 }

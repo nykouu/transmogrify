@@ -41,6 +41,7 @@ assets = [
     ["../../data/icons/hicolor/256x256/apps/io.github.nykouu.Transmogrify.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
     ["../../data/icons/hicolor/512x512/apps/io.github.nykouu.Transmogrify.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
     ["../../README.md", "usr/share/doc/transmogrify/", "644"],
+    ["../../THIRD_PARTY_NOTICES.md", "usr/share/doc/transmogrify/", "644"],
 ]
 
 # With prebuilt/libqwen.so (packaging/deb/build.sh picks this if it is there).

@@ -188,7 +188,11 @@ impl State {
             match selection.model {
                 VoiceModel::Supertonic => selection.params.steps = Some(4),
                 VoiceModel::Zip => selection.params.light = true,
-                VoiceModel::Pocket | VoiceModel::Qwen | VoiceModel::Utau | VoiceModel::Cloud => {}
+                VoiceModel::Pocket
+                | VoiceModel::Qwen
+                | VoiceModel::Utau
+                | VoiceModel::Cloud
+                | VoiceModel::Classic => {}
             }
         }
         selection

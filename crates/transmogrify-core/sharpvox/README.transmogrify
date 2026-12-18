@@ -1,0 +1,4 @@
+SharpVox TTS (KonTalk) by ByteSizedFox, MIT licence: https://github.com/dectalk/SharpVoxTTS
+Vendored at commit 7a7e63c9f40ab4baff785a9fc9983d6de3e5488d: src/, include/, platform/lib/,
+data/assets.S and the English assets (english.dict, flite.lts). The Japanese dictionary
+and the other platforms are left out. shim.cpp is Transmogrify's own.

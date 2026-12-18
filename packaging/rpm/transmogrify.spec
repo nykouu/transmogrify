@@ -74,7 +74,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.nykouu.Tran
 
 %files -f files
 %license COPYING
-%doc README.md
+%doc README.md THIRD_PARTY_NOTICES.md
 %{_datadir}/applications/io.github.nykouu.Transmogrify.desktop
 %{_datadir}/metainfo/io.github.nykouu.Transmogrify.metainfo.xml
 %{_datadir}/mime/packages/io.github.nykouu.Transmogrify.xml

@@ -151,6 +151,7 @@ pub fn rebuild(state: &State) {
             // Translators: a kind of voice; UTAU is a name.
             PresetVoice::Utau { .. } => tr("UTAU"),
             PresetVoice::Cloud(ref voice) => voice.provider.name().to_string(),
+            PresetVoice::Classic(ref voice) => voice.engine.name().to_string(),
         };
         let is_active = active.is_preset(&preset.id);
         let voice = ActiveVoice::Preset(preset.id.clone());
@@ -365,6 +366,19 @@ fn edit(state: &Rc<State>, id: &str) {
         }
         _ => None,
     };
+    // Classic voices can be pitched up or down.
+    let classic_pitch = match preset.voice {
+        PresetVoice::Classic(ref voice) => {
+            let limit = f64::from(MAX_PITCH);
+            let row = adw::SpinRow::with_range(-limit, limit, 1.0);
+            row.set_title(&tr("Pitch"));
+            row.set_subtitle(&tr("Semitones above the voice’s own"));
+            row.set_value(f64::from(voice.pitch));
+            list.append(&row);
+            Some(row)
+        }
+        _ => None,
+    };
     let manner = match preset.voice {
         PresetVoice::Rvc { pitch, expression } | PresetVoice::Utau { pitch, expression } => {
             let rows = manner_rows(pitch, expression);
@@ -460,6 +474,9 @@ fn edit(state: &Rc<State>, id: &str) {
                 edited.voice = PresetVoice::Builtin {
                     speaker: row.value() as i32 - 1,
                 };
+            }
+            if let (Some(row), PresetVoice::Classic(voice)) = (&classic_pitch, &mut edited.voice) {
+                voice.pitch = row.value() as f32;
             }
             if let Some((pitch, expression)) = &manner {
                 let (pitch, expression) = (pitch.value() as f32, expression.value() as f32);
@@ -575,6 +592,7 @@ pub fn confirm_import(state: &Rc<State>, path: &std::path::Path) {
         PresetVoice::Builtin { .. } => tr("This voice uses one of the built-in speakers"),
         // Translators: {} is the name of a service, such as ElevenLabs.
         PresetVoice::Cloud(ref voice) => tr("This voice speaks through {}, with your own key. What you say is sent there").replace("{}", voice.provider.name()),
+        PresetVoice::Classic(_) => tr("This voice is made on your computer, with nothing to download"),
         PresetVoice::Utau { .. } => tr("This voice sings with a UTAU voicebank. Check that its terms allow how you will use it"),
     };
     let dialog = adw::AlertDialog::builder()

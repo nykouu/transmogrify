@@ -73,6 +73,8 @@ pub struct VoiceParams {
     pub melody: Option<Arc<Melody>>,
     /// The online voice, for [`VoiceModel::Cloud`].
     pub cloud: Option<Arc<crate::cloud::CloudVoice>>,
+    /// The classic voice, for [`VoiceModel::Classic`].
+    pub classic: Option<Arc<crate::classic::ClassicVoice>>,
 }
 
 impl Default for VoiceParams {
@@ -86,6 +88,7 @@ impl Default for VoiceParams {
             voicebank: None,
             melody: None,
             cloud: None,
+            classic: None,
         }
     }
 }
@@ -140,6 +143,8 @@ pub enum VoiceModel {
     Utau,
     /// A voice of an online service (see [`crate::cloud`]).
     Cloud,
+    /// A classic formant voice (see [`crate::classic`]).
+    Classic,
 }
 
 impl VoiceModel {
@@ -158,7 +163,7 @@ impl VoiceModel {
             VoiceModel::Supertonic => "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
             VoiceModel::Qwen => crate::qwen::TALKER,
             // Only the dictionary.
-            VoiceModel::Utau | VoiceModel::Cloud => ".",
+            VoiceModel::Utau | VoiceModel::Cloud | VoiceModel::Classic => ".",
         }
     }
 
@@ -168,7 +173,10 @@ impl VoiceModel {
             VoiceModel::Zip => &[VOCODER_MODEL, ENGLISH_LEXICON],
             VoiceModel::Qwen => &[crate::qwen::CODEC],
             VoiceModel::Utau => &[ENGLISH_LEXICON],
-            VoiceModel::Pocket | VoiceModel::Supertonic | VoiceModel::Cloud => &[],
+            VoiceModel::Pocket
+            | VoiceModel::Supertonic
+            | VoiceModel::Cloud
+            | VoiceModel::Classic => &[],
         }
     }
 
@@ -186,6 +194,7 @@ impl VoiceModel {
             VoiceModel::Qwen => "qwen",
             VoiceModel::Utau => "utau",
             VoiceModel::Cloud => "cloud",
+            VoiceModel::Classic => "classic",
         }
     }
 
@@ -211,6 +220,7 @@ impl VoiceModel {
                 &models_root.join(ENGLISH_LEXICON),
             )?),
             VoiceModel::Cloud => Box::new(crate::cloud::CloudBackend::default()),
+            VoiceModel::Classic => Box::new(crate::classic::ClassicBackend::default()),
         })
     }
 }
@@ -338,7 +348,8 @@ impl VoiceBackend for SherpaVoice {
                 | VoiceModel::Pocket
                 | VoiceModel::Qwen
                 | VoiceModel::Utau
-                | VoiceModel::Cloud => 0,
+                | VoiceModel::Cloud
+                | VoiceModel::Classic => 0,
                 VoiceModel::Supertonic => self.tts.num_speakers(),
             },
         }
@@ -407,7 +418,7 @@ impl VoiceBackend for SherpaVoice {
                 config.num_steps = params.steps.unwrap_or(8).clamp(2, 16);
                 extra.insert("lang".to_string(), serde_json::json!("en"));
             }
-            VoiceModel::Qwen | VoiceModel::Utau | VoiceModel::Cloud => {
+            VoiceModel::Qwen | VoiceModel::Utau | VoiceModel::Cloud | VoiceModel::Classic => {
                 unreachable!("has a backend of its own")
             }
         }

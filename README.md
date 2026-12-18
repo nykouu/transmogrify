@@ -112,6 +112,27 @@ Choose **New Voice → UTAU Voicebank**, then the voicebank's folder or the
 - Check each voicebank's terms: many allow only personal, noncommercial use.
   The voicebank is copied into the voice, and exported voices include it.
 
+### Classic voices
+
+Retro computer voices, made on the processor as you speak, with nothing to
+download. Choose **New Voice → Classic Voice**:
+
+- **SharpVox**, a formant voice in the manner of DECtalk: Paul, Harry, Frank,
+  Dennis, Betty, Ursula, Wendy, Rita, Kit, Chris and Pirate.
+- **Whackintalk**, a recreation of the classic MacinTalk voices: Fred, Ralph,
+  Junior, Kathy, Princess, Albert, Zarvox, Trinoids, Whisper, Bahh, Deranged,
+  Bubbles, Hysterical, and the singing Bells, Cellos, Good News, Bad News and
+  Pipe Organ.
+
+**Pitch** moves the voice up or down in semitones; speed is in the voice's
+settings. In typed text, each engine's own commands work: `[:rate 250]` or
+`[:voice betty]` for SharpVox, `[[rate 250]]`, `[[pbas 150]]` or
+`[[emph +]]` for Whackintalk.
+
+Neither is the original program: SharpVox is a new synthesizer built from
+the published research, and Whackintalk rebuilds MacinTalk's method, so both
+sound close rather than identical. See `THIRD_PARTY_NOTICES.md`.
+
 ### Online voices
 
 Voices of online services speak instead of a model on your computer, with
@@ -379,6 +400,7 @@ redistributing a model with the app.
 | ONNX Runtime (Microsoft’s build for graphics cards) | Optional: running RVC voices | MIT |
 | Kyutai Pocket TTS | Alternative cloning, and the default voice’s sample | Weights CC-BY-4.0 |
 | Supertonic 3 | Built-in voices | Weights OpenRAIL-M |
+| SharpVox (code, CMU flite rules, CMUdict) and Whackintalk (code, CMUdict) | Classic voices, built in | MIT and BSD-style; see `THIRD_PARTY_NOTICES.md` |
 | UTAU voicebanks you add | UTAU voices | Each voicebank’s own terms |
 | Online voices | Optional: speaking through a service | Each service’s own terms |
 

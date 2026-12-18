@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use transmogrify_core::classic::{ClassicVoice, Engine};
 use transmogrify_core::models::{models_dir, stt_installed, voice_installed};
 use transmogrify_core::pipeline::VoiceSelection;
 use transmogrify_core::presets::{
@@ -88,6 +89,13 @@ pub fn present(state: &Rc<State>) {
             "builtin",
         ));
     }
+
+    methods.append(&method_row(
+        tr("Classic Voice"),
+        tr("Retro computer voices in the manner of DECtalk and MacinTalk. Nothing to download"),
+        "computer-symbolic",
+        "classic",
+    ));
 
     // The others lead to a download first.
     let download_row = |title: String, subtitle: String, icon: &str, action: &'static str| {
@@ -450,6 +458,7 @@ pub fn present(state: &Rc<State>) {
     nav.add(&rvc_page);
     nav.add(&utau_page(state, &dialog, &draft));
     nav.add(&crate::online_voice::page(state, &dialog, &draft));
+    nav.add(&classic_page(state, &dialog, &draft));
 
     dialog.present(Some(&state.widgets.window));
 }
@@ -579,6 +588,147 @@ fn rvc_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw::
         .child(&column)
         .build();
     page(&tr("RVC Voice"), "rvc", &scroll, Some(&create))
+}
+
+/// Step 2e: a classic formant voice.
+fn classic_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw::NavigationPage {
+    let engines: Vec<String> = Engine::ALL
+        .iter()
+        .map(|engine| match engine {
+            // Translators: {} is a name, SharpVox.
+            Engine::SharpVox => tr("{} (like DECtalk)").replace("{}", engine.name()),
+            // Translators: {} is a name, Whackintalk.
+            Engine::Whackintalk => tr("{} (like MacinTalk)").replace("{}", engine.name()),
+        })
+        .collect();
+    let engine_names: Vec<&str> = engines.iter().map(String::as_str).collect();
+    let engine_row = adw::ComboRow::builder()
+        .title(tr("Engine"))
+        .model(&gtk::StringList::new(&engine_names))
+        .build();
+    let voice_row = adw::ComboRow::builder().title(tr("Voice")).build();
+    let limit = f64::from(transmogrify_core::presets::MAX_PITCH);
+    let pitch = adw::SpinRow::with_range(-limit, limit, 1.0);
+    pitch.set_title(&tr("Pitch"));
+    pitch.set_subtitle(&tr("Semitones above the voice’s own"));
+    pitch.set_value(0.0);
+    let name = adw::EntryRow::builder().title(tr("Name")).build();
+    let given_name: Rc<RefCell<String>> = Rc::default();
+    let picture = picture_row(state, draft);
+    let preview = preview_button();
+    let create = create_button();
+
+    let engine = {
+        let engine_row = engine_row.clone();
+        move || Engine::ALL[engine_row.selected() as usize % Engine::ALL.len()]
+    };
+    let chosen = Rc::new({
+        let (engine, voice_row, pitch) = (engine.clone(), voice_row.clone(), pitch.clone());
+        move || {
+            let engine = engine();
+            let voices = engine.voices();
+            let (id, _) = voices.get(voice_row.selected() as usize)?;
+            Some(ClassicVoice {
+                engine,
+                voice: id.to_string(),
+                pitch: pitch.value() as f32,
+            })
+        }
+    });
+    // Fills in the name of the voice unless the user typed one.
+    let name_voice = Rc::new({
+        let (engine, voice_row, name, given_name) = (
+            engine.clone(),
+            voice_row.clone(),
+            name.clone(),
+            given_name.clone(),
+        );
+        move || {
+            let voices = engine().voices();
+            if let Some((_, voice_name)) = voices.get(voice_row.selected() as usize) {
+                let current = name.text().trim().to_string();
+                if current.is_empty() || current == *given_name.borrow() {
+                    name.set_text(voice_name);
+                    given_name.replace(voice_name.to_string());
+                }
+            }
+        }
+    });
+    let show_voices = {
+        let (engine, voice_row, name_voice) =
+            (engine.clone(), voice_row.clone(), name_voice.clone());
+        move || {
+            let voices = engine().voices();
+            let names: Vec<&str> = voices.iter().map(|(_, name)| *name).collect();
+            voice_row.set_model(Some(&gtk::StringList::new(&names)));
+            voice_row.set_selected(0);
+            name_voice();
+        }
+    };
+    show_voices();
+    engine_row.connect_selected_notify(move |_| show_voices());
+    voice_row.connect_selected_notify(move |_| name_voice());
+    name.connect_changed({
+        let create = create.clone();
+        move |name| create.set_sensitive(!name.text().trim().is_empty())
+    });
+
+    preview.connect_clicked({
+        let (state, chosen) = (state.clone(), chosen.clone());
+        move |_| {
+            if let Some(voice) = chosen() {
+                play_preview(
+                    &state,
+                    VoiceSelection {
+                        model: VoiceModel::Classic,
+                        params: VoiceParams {
+                            classic: Some(Arc::new(voice)),
+                            ..VoiceParams::default()
+                        },
+                    },
+                );
+            }
+        }
+    });
+    create.connect_clicked({
+        let (state, dialog, draft) = (state.clone(), dialog.clone(), draft.clone());
+        let (name, chosen) = (name.clone(), chosen.clone());
+        move |_| {
+            if let Some(voice) = chosen() {
+                save(
+                    &state,
+                    &dialog,
+                    &draft,
+                    &name.text(),
+                    NewVoice::Classic(voice),
+                );
+            }
+        }
+    });
+
+    let hint = gtk::Label::builder()
+        .label(tr("In typed text, commands change the voice as it speaks: [:rate 250] or [:voice betty] for SharpVox, [[rate 250]] or [[pbas 150]] for Whackintalk"))
+        .css_classes(["caption", "dimmed"])
+        .wrap(true)
+        .xalign(0.0)
+        .build();
+    let sound = boxed_list(&[
+        engine_row.upcast_ref(),
+        voice_row.upcast_ref(),
+        pitch.upcast_ref(),
+    ]);
+    let details = boxed_list(&[name.upcast_ref(), picture.upcast_ref()]);
+    let column = column(&[
+        sound.upcast_ref(),
+        hint.upcast_ref(),
+        details.upcast_ref(),
+        preview.upcast_ref(),
+    ]);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&column)
+        .build();
+    page(&tr("Classic Voice"), "classic", &scroll, Some(&create))
 }
 
 /// Step 2d: a UTAU voicebank.

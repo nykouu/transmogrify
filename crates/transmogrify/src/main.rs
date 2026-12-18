@@ -42,7 +42,8 @@ fn main() -> glib::ExitCode {
         return code;
     }
 
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,zbus=warn"))
+        .init();
     // So does the voice on the graphics card.
     transmogrify_core::qwen_host::run_if_requested();
     transmogrify_core::rvc::host::run_if_requested();

@@ -283,7 +283,6 @@ pub fn page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw::
             update();
         }
     });
-    switch();
     service.connect_selected_notify({
         let switch = switch.clone();
         move |_| switch()
@@ -461,7 +460,15 @@ pub fn page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw::
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&column)
         .build();
-    nav_page(&tr("Online Voice"), "online", &scroll, Some(&create))
+    let page = nav_page(&tr("Online Voice"), "online", &scroll, Some(&create));
+    // The keyring is only asked when the page is opened.
+    let opened = Cell::new(false);
+    page.connect_showing(move |_| {
+        if !opened.replace(true) {
+            switch();
+        }
+    });
+    page
 }
 
 fn selection(voice: CloudVoice) -> VoiceSelection {
