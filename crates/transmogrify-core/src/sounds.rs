@@ -359,7 +359,7 @@ impl Track {
 /// Volumes are 0.0 to 1.0 as on a slider.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SoundCommand {
-    /// Starts a sound, from the beginning if it is playing already.
+    /// Starts a sound, over any copies of it that are still playing.
     Play {
         id: u32,
         path: PathBuf,
@@ -384,7 +384,8 @@ pub enum SoundCommand {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SoundEvent {
-    /// The sound is over, by itself or because it was stopped.
+    /// The sound is over, every copy of it, by itself or because it was
+    /// stopped.
     Stopped(u32),
     /// The music reached its end.
     MusicEnded,
@@ -402,6 +403,9 @@ const BLOCK: usize = SAMPLE_RATE as usize / 100;
 /// for sounds to start right away (85 ms).
 const AHEAD: usize = 4096;
 pub(crate) const QUEUE: usize = AHEAD * 2;
+/// Copies of one sound that play at once; pressing faster lets the oldest
+/// go, so that it stays clear what is pressed.
+const COPIES: usize = 6;
 
 /// A volume slider's position as a factor; halfway sounds about half as loud.
 fn gain(volume: f32) -> f32 {
@@ -489,7 +493,14 @@ impl Mixer {
     fn command(&mut self, command: SoundCommand) {
         match command {
             SoundCommand::Play { id, path, volume } => {
-                self.sounds.retain(|(known, _)| *known != id);
+                let mut copies = self
+                    .sounds
+                    .iter_mut()
+                    .filter(|(known, sound)| *known == id && sound.wanted != Wanted::Stopped)
+                    .collect::<Vec<_>>();
+                if copies.len() >= COPIES {
+                    copies[0].1.wanted = Wanted::Stopped;
+                }
                 match Track::open(&path) {
                     Ok(track) => self.sounds.push((
                         id,
@@ -586,21 +597,28 @@ impl Mixer {
         music_mix.fill(0.0);
         self.fading
             .retain_mut(|music| matches!(music.mix(music_mix, 1.0, false), Ok(true)));
-        let mut over = Vec::new();
-        for (id, sound) in &mut self.sounds {
-            match sound.mix(mix, self.volume, false) {
-                Ok(true) => {}
-                Ok(false) => over.push((*id, None)),
-                Err(err) => over.push((*id, Some(err))),
-            }
-        }
-        for (id, err) in over {
-            self.sounds.retain(|(known, _)| *known != id);
-            match err {
-                Some(err) => self.failed(Some(id), &err),
-                None => {
-                    let _ = self.events.send(SoundEvent::Stopped(id));
+        let (volume, mut ended, mut failed) = (self.volume, Vec::new(), Vec::new());
+        self.sounds
+            .retain_mut(|(id, sound)| match sound.mix(mix, volume, false) {
+                Ok(true) => true,
+                Ok(false) => {
+                    ended.push(*id);
+                    false
                 }
+                Err(err) => {
+                    failed.push((*id, err));
+                    false
+                }
+            });
+        for (id, err) in failed {
+            // The other copies would fail as well.
+            self.sounds.retain(|(known, _)| *known != id);
+            self.failed(Some(id), &err);
+        }
+        ended.dedup();
+        for id in ended {
+            if !self.sounds.iter().any(|(known, _)| *known == id) {
+                let _ = self.events.send(SoundEvent::Stopped(id));
             }
         }
         if let Some(music) = &mut self.music {
@@ -746,6 +764,46 @@ mod tests {
         }
         std::fs::write(dir.join("text.mp3"), "not audio").unwrap();
         assert!(import(&dir, &dir.join("text.mp3")).is_err());
+    }
+
+    #[test]
+    fn sounds_can_be_pressed_again_and_again() {
+        let dir = folder("pressed");
+        let path = dir.join("beep.wav");
+        tone(&path, SAMPLE_RATE, 0.5);
+        let (sender, events) = mpsc::channel();
+        let mut mixer = Mixer::new(sender);
+        let (mut mix, mut music) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
+        let play = SoundCommand::Play {
+            id: 7,
+            path: path.clone(),
+            volume: 1.0,
+        };
+        mixer.command(play.clone());
+        mixer.block(&mut mix, &mut music);
+        let one = rms(&mix);
+        // A second press adds a copy instead of starting over.
+        mixer.command(play.clone());
+        mixer.block(&mut mix, &mut music);
+        assert_eq!(mixer.sounds.len(), 2);
+        assert!(rms(&mix) > 0.0 && one > 0.0);
+        for _ in 0..10 {
+            mixer.command(play.clone());
+        }
+        for _ in 0..3 {
+            mixer.block(&mut mix, &mut music);
+        }
+        assert_eq!(mixer.sounds.len(), COPIES);
+        // Only when the last copy ends is the sound over.
+        for _ in 0..60 {
+            mixer.block(&mut mix, &mut music);
+        }
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [SoundEvent::Stopped(7)]
+        );
+        assert!(mixer.sounds.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

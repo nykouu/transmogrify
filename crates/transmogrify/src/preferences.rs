@@ -133,6 +133,21 @@ fn general_page(state: &Rc<State>) -> adw::PreferencesPage {
     startup.add(&hidden);
     let icon = adw::PreferencesGroup::builder().title(tr("Tray")).build();
     icon.add(&tray);
+    let notify = adw::SwitchRow::builder()
+        .title(tr("Notifications"))
+        .subtitle(tr(
+            "While the window is closed, show when you mute or switch voices",
+        ))
+        .active(state.settings.borrow().notifications)
+        .build();
+    notify.connect_active_notify({
+        let state = state.clone();
+        move |row| {
+            state.settings.borrow_mut().notifications = row.is_active();
+            state.settings.borrow().save();
+        }
+    });
+    icon.add(&notify);
     page.add(&startup);
     page.add(&icon);
     page

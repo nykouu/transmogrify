@@ -19,7 +19,7 @@ These control the copy that is already running:
   --mute [on|off]          Mute, unmute or (with neither) toggle
   --preset NAME|NUMBER     Switch voice (0 = None, 1 = Default Voice,
                            2 = first preset)
-  --sound NAME|NUMBER      Play or stop a sound (1 = first sound)
+  --sound NAME|NUMBER      Play a sound (1 = first sound)
   --stop-sounds            Stop all sounds
   --music [on|off]         Play or pause the background music
   --say TEXT               Speak the text with the transformed voice

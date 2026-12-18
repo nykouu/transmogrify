@@ -10,11 +10,14 @@ use ksni::MenuItem;
 use crate::i18n::tr;
 
 /// What was clicked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayCommand {
     ShowWindow,
+    /// Switch to a voice, by its key.
+    Voice(String),
     ToggleVoice,
     ToggleMute,
+    ToggleMonitoring,
     Quit,
 }
 
@@ -22,11 +25,18 @@ pub enum TrayCommand {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrayState {
     pub muted: bool,
+    /// The user hears what others hear.
+    pub monitoring: bool,
     pub voice: bool,
     /// There is a transformed voice to switch to.
     pub can_switch: bool,
     pub voice_name: String,
+    /// Voices last used: key, name, and whether it is the active one.
+    pub recent: Vec<(String, String, bool)>,
 }
+
+/// Voices the menu offers.
+pub const RECENT: usize = 5;
 
 struct Icon {
     state: TrayState,
@@ -73,25 +83,38 @@ impl ksni::Tray for Icon {
         self.send(TrayCommand::ToggleMute);
     }
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let item = |label: String, command| -> MenuItem<Self> {
+        let item = |label: String, command: TrayCommand| -> MenuItem<Self> {
             StandardItem {
                 label,
-                activate: Box::new(move |icon: &mut Self| icon.send(command)),
+                activate: Box::new(move |icon: &mut Self| icon.send(command.clone())),
                 ..Default::default()
             }
             .into()
         };
-        let check = |label: String, checked, enabled, command| -> MenuItem<Self> {
+        let check = |label: String, checked, enabled, command: TrayCommand| -> MenuItem<Self> {
             CheckmarkItem {
                 label,
                 checked,
                 enabled,
-                activate: Box::new(move |icon: &mut Self| icon.send(command)),
+                activate: Box::new(move |icon: &mut Self| icon.send(command.clone())),
                 ..Default::default()
             }
             .into()
         };
-        vec![
+        let mut voices: Vec<MenuItem<Self>> = self
+            .state
+            .recent
+            .iter()
+            .map(|(key, name, active)| {
+                // Underscores would mark access keys.
+                let name = name.replace('_', "__");
+                check(name, *active, true, TrayCommand::Voice(key.clone()))
+            })
+            .collect();
+        if !voices.is_empty() {
+            voices.insert(0, MenuItem::Separator);
+        }
+        let mut menu = vec![
             item(tr("Open Transmogrify"), TrayCommand::ShowWindow),
             MenuItem::Separator,
             check(
@@ -101,9 +124,16 @@ impl ksni::Tray for Icon {
                 TrayCommand::ToggleVoice,
             ),
             check(tr("Mute"), self.state.muted, true, TrayCommand::ToggleMute),
-            MenuItem::Separator,
-            item(tr("Quit"), TrayCommand::Quit),
-        ]
+            check(
+                tr("Monitor Output"),
+                self.state.monitoring,
+                true,
+                TrayCommand::ToggleMonitoring,
+            ),
+        ];
+        menu.extend(voices);
+        menu.extend([MenuItem::Separator, item(tr("Quit"), TrayCommand::Quit)]);
+        menu
     }
 }
 

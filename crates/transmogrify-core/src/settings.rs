@@ -29,6 +29,12 @@ pub struct Settings {
     pub tray: bool,
     /// Start without showing the window when started at login.
     pub start_hidden: bool,
+    /// Tell with a notification when the voice changes or the microphone is
+    /// muted while the window is closed.
+    pub notifications: bool,
+    /// Voices last used, newest first, as [`crate::presets::ActiveVoice::key`]
+    /// has them.
+    pub recent_voices: Vec<String>,
     /// Ids of the actions the user was offered keys for.
     pub shortcuts: Vec<String>,
     /// OSC control and the VRChat profile.
@@ -57,6 +63,8 @@ impl Default for Settings {
             light_mode: false,
             tray: false,
             start_hidden: true,
+            notifications: true,
+            recent_voices: Vec::new(),
             shortcuts: Vec::new(),
             osc: Default::default(),
             phrases: Vec::new(),

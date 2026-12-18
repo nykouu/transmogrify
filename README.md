@@ -172,7 +172,7 @@ The **Sounds** tab has a soundboard and a music track. Both are mixed into the
 virtual microphone, in Passthrough and with a transformed voice.
 
 - **Add** audio files (WAV, MP3, Ogg Vorbis, FLAC, M4A) or drop them on the tab.
-  Click a sound to play it, and again to stop it. Right-click it to rename it,
+  Click a sound to play it; clicking again plays it again over itself. Middle-click it to stop it. Right-click it to rename it,
   change its volume or remove it.
 - **Background Music** plays a file under your voice, over and over if **Loop**
   is on. Each voice, and None, has its own music and volume: while music plays, switching
@@ -261,7 +261,7 @@ Turn it on in Preferences › OSC. By default Transmogrify listens on UDP port
 | `/transmogrify/source` | `"voice"` / `"real"`, bool, or nothing to toggle | Transformed or real voice |
 | `/transmogrify/say` | string | Speak the text |
 | `/transmogrify/phrase` | int (1 = first quick phrase) | Speak a quick phrase |
-| `/transmogrify/sound` | int (1 = first sound, 0 = stop all) or a name | Play or stop a sound |
+| `/transmogrify/sound` | int (1 = first sound, 0 = stop all) or a name | Play a sound |
 | `/transmogrify/music` | bool, or nothing to toggle | Play or pause the music |
 
 | Transmogrify sends | Argument |

@@ -29,7 +29,7 @@ use crate::i18n::tr;
 use crate::processing_view::ProcessingView;
 use crate::shortcuts::Shortcuts;
 use crate::sounds_view::SoundsView;
-use crate::tray::{Tray, TrayCommand, TrayState};
+use crate::tray::{Tray, TrayCommand, TrayState, RECENT};
 use crate::{
     downloads, new_voice, phrases, pictures, preferences, presets_view, processing_view, shortcuts,
     sounds_view, tour,
@@ -79,6 +79,8 @@ pub struct State {
     /// loudest sound so far.
     pub gate_probe: RefCell<Option<(u32, Rc<Cell<f32>>)>>,
     tray: RefCell<Option<Tray>>,
+    /// What notifications last told about, see [`announce`].
+    announced: RefCell<Option<TrayState>>,
     /// VRChat reports the user muted in game.
     game_muted: Cell<bool>,
     /// The virtual microphone carried sound at the last check.
@@ -117,6 +119,7 @@ pub struct Widgets {
     avatar: adw::Avatar,
     toggle: gtk::Button,
     mute: gtk::ToggleButton,
+    monitor: gtk::ToggleButton,
     name: gtk::Label,
     hint: gtk::Label,
     previous: gtk::Label,
@@ -141,7 +144,12 @@ impl State {
 
     /// What the active voice is called.
     pub fn voice_name(&self) -> String {
-        match &*self.active.borrow() {
+        self.name_of(&self.active.borrow())
+    }
+
+    /// What a voice is called; empty for a preset that is gone.
+    fn name_of(&self, voice: &ActiveVoice) -> String {
+        match voice {
             ActiveVoice::None => tr("None"),
             ActiveVoice::Default => tr("Default Voice"),
             ActiveVoice::Preset(id) => self
@@ -503,6 +511,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         sounds_view,
         gate_probe: RefCell::default(),
         tray: RefCell::new(None),
+        announced: RefCell::new(None),
         settings: RefCell::new(settings),
         osc: RefCell::new(None),
         shortcuts: Shortcuts::default(),
@@ -528,6 +537,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
             avatar,
             toggle,
             mute: mute.clone(),
+            monitor: monitor.clone(),
             name,
             hint,
             previous,
@@ -859,14 +869,30 @@ pub fn apply_tray(state: &State) {
 fn tray_state(state: &State) -> TrayState {
     TrayState {
         muted: state.muted.get(),
+        monitoring: state.widgets.monitor.is_active(),
         voice: state.source.get() == OutputSource::Voice,
         can_switch: !state.active.borrow().is_none(),
         voice_name: state.voice_name(),
+        recent: {
+            let active = state.active.borrow();
+            let settings = state.settings.borrow();
+            settings
+                .recent_voices
+                .iter()
+                .filter_map(|key| {
+                    let voice = ActiveVoice::parse(key);
+                    let name = state.name_of(&voice);
+                    (!name.is_empty()).then(|| (key.clone(), name, voice == *active))
+                })
+                .take(RECENT)
+                .collect()
+        },
     }
 }
 
 /// Keeps the tray icon current and carries out what was clicked there.
 fn handle_tray(state: &State, app: Option<&adw::Application>) {
+    announce(state, app);
     let mut commands = Vec::new();
     if let Some(tray) = state.tray.borrow_mut().as_mut() {
         tray.update(tray_state(state));
@@ -877,7 +903,17 @@ fn handle_tray(state: &State, app: Option<&adw::Application>) {
     for command in commands {
         match command {
             TrayCommand::ShowWindow => state.widgets.window.present(),
+            TrayCommand::Voice(key) => {
+                let voice = ActiveVoice::parse(&key);
+                if voice != *state.active.borrow() {
+                    activate_voice(state, voice);
+                }
+            }
             TrayCommand::ToggleMute => set_muted(state, !state.muted.get()),
+            TrayCommand::ToggleMonitoring => {
+                let monitor = &state.widgets.monitor;
+                monitor.set_active(!monitor.is_active());
+            }
             TrayCommand::ToggleVoice => {
                 let _ = WidgetExt::activate_action(&state.widgets.window, "win.toggle-voice", None);
             }
@@ -888,6 +924,66 @@ fn handle_tray(state: &State, app: Option<&adw::Application>) {
             }
         }
     }
+}
+
+/// Tells with a notification what changed while the window is closed: muting,
+/// the voice, or the real voice. One notification replaces the last, so
+/// pressing a key repeatedly does not pile them up.
+fn announce(state: &State, app: Option<&adw::Application>) {
+    let now = tray_state(state);
+    let Some(before) = state.announced.replace(Some(now.clone())) else {
+        return;
+    };
+    let hidden = !state.widgets.window.is_visible();
+    if before == now || !hidden || !state.settings.borrow().notifications {
+        return;
+    }
+    let Some(app) = app else { return };
+    let real = || tr("Your real voice is live");
+    let (title, body) = if before.muted != now.muted {
+        if now.muted {
+            (tr("Muted"), tr("Others hear nothing until you unmute"))
+        } else {
+            let voice = if now.voice {
+                now.voice_name.clone()
+            } else {
+                real()
+            };
+            (tr("Unmuted"), voice)
+        }
+    } else if before.voice_name != now.voice_name || before.voice != now.voice {
+        let body = if now.muted {
+            tr("Muted")
+        } else {
+            String::new()
+        };
+        if now.voice {
+            (now.voice_name.clone(), body)
+        } else if before.voice_name != now.voice_name {
+            (now.voice_name.clone(), real())
+        } else {
+            (tr("Real Voice"), body)
+        }
+    } else {
+        return;
+    };
+    let notification = gio::Notification::new(&title);
+    if !body.is_empty() {
+        notification.set_body(Some(&body));
+    }
+    let picture = state
+        .active_preset()
+        .filter(|_| now.voice && !now.muted)
+        .and_then(|preset| state.store.icon_path(&preset));
+    let icon: gio::Icon = match picture {
+        Some(path) => gio::FileIcon::new(&gio::File::for_path(path)).upcast(),
+        None if now.muted => gio::ThemedIcon::new("microphone-sensitivity-muted-symbolic").upcast(),
+        None => gio::ThemedIcon::new(transmogrify_core::APP_ID).upcast(),
+    };
+    notification.set_icon(&icon);
+    // Not worth a sound or a place in the list for long.
+    notification.set_priority(gio::NotificationPriority::Low);
+    app.send_notification(Some("status"), &notification);
 }
 
 /// Starts speech recognition and the voice backend if a voice is wanted and
@@ -1100,6 +1196,8 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
         if let Some(app) = app {
             app.send_notification(Some("voice-failed"), &notification);
         }
+        // That says it already.
+        state.announced.replace(Some(tray_state(state)));
     }
     if let Some(message) = failed {
         log::error!("voice pipeline failed: {message}");
@@ -1249,13 +1347,13 @@ pub fn run_command(state: &State, command: OscCommand) {
         OscCommand::Sound(index) => {
             let id = state.sounds.borrow().sounds.get(index - 1).map(|s| s.id);
             if let Some(id) = id {
-                sounds_view::toggle_sound(state, id);
+                sounds_view::play_sound(state, id);
             }
         }
         OscCommand::SoundId(id) => {
             let known = state.sounds.borrow().sounds.iter().any(|s| s.id == id);
             if known {
-                sounds_view::toggle_sound(state, id);
+                sounds_view::play_sound(state, id);
             }
         }
         OscCommand::SoundName(name) => {
@@ -1268,7 +1366,7 @@ pub fn run_command(state: &State, command: OscCommand) {
                 .find(|s| s.name.to_lowercase() == wanted)
                 .map(|s| s.id);
             if let Some(id) = id {
-                sounds_view::toggle_sound(state, id);
+                sounds_view::play_sound(state, id);
             }
         }
         OscCommand::Music(playing) => sounds_view::set_music_playing(state, playing),
@@ -1325,6 +1423,18 @@ pub fn set_source(state: &State, source: OutputSource) {
 /// Makes a voice the active one and switches to it.
 pub fn activate_voice(state: &State, voice: ActiveVoice) {
     state.store.set_active(&voice);
+    {
+        let mut settings = state.settings.borrow_mut();
+        let recent = &mut settings.recent_voices;
+        let key = voice.key().to_string();
+        if recent.first() != Some(&key) {
+            recent.retain(|known| *known != key);
+            recent.insert(0, key);
+            // A few more, for presets that are removed.
+            recent.truncate(RECENT * 2);
+            settings.save();
+        }
+    }
     let none = voice.is_none();
     state.active.replace(voice);
     if none {

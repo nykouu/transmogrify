@@ -433,12 +433,8 @@ pub fn voice_changed(state: &State) {
 
 // ── Playing ─────────────────────────────────────────────────────────────────
 
-/// Plays a sound, or stops it if it is playing.
-pub fn toggle_sound(state: &State, id: u32) {
-    if state.playing_sounds.borrow().contains(&id) {
-        command(state, SoundCommand::Stop(id));
-        return;
-    }
+/// Plays a sound, over itself if it is playing already.
+pub fn play_sound(state: &State, id: u32) {
     let (path, volume) = {
         let board = state.sounds.borrow();
         let Some(sound) = board.sounds.iter().find(|s| s.id == id) else {
@@ -625,7 +621,7 @@ fn pad(state: &Rc<State>, id: u32, name: &str) -> gtk::Button {
         let state = Rc::downgrade(state);
         move |_| {
             if let Some(state) = state.upgrade() {
-                toggle_sound(&state, id);
+                play_sound(&state, id);
             }
         }
     });
@@ -645,9 +641,11 @@ fn pad(state: &Rc<State>, id: u32, name: &str) -> gtk::Button {
         });
         actions.add_action(&action);
     };
+    add("stop", |state, id| command(state, SoundCommand::Stop(id)));
     add("edit", edit);
     add("remove", remove);
     let menu = gio::Menu::new();
+    menu.append(Some(&tr("Stop")), Some("sound.stop"));
     menu.append(Some(&tr("Edit…")), Some("sound.edit"));
     menu.append(Some(&tr("Remove")), Some("sound.remove"));
     button.insert_action_group("sound", Some(&actions));
@@ -671,6 +669,19 @@ fn pad(state: &Rc<State>, id: u32, name: &str) -> gtk::Button {
         move |_, _, x, y| open(&popover, x, y)
     });
     button.add_controller(click);
+    // The middle button stops it, every copy at once.
+    let middle = gtk::GestureClick::builder()
+        .button(gdk::BUTTON_MIDDLE)
+        .build();
+    middle.connect_pressed({
+        let state = Rc::downgrade(state);
+        move |_, _, _, _| {
+            if let Some(state) = state.upgrade() {
+                command(&state, SoundCommand::Stop(id));
+            }
+        }
+    });
+    button.add_controller(middle);
     let press = gtk::GestureLongPress::builder().touch_only(true).build();
     press.connect_pressed(move |_, x, y| open(&popover, x, y));
     button.add_controller(press);
