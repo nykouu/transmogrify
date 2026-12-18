@@ -194,6 +194,9 @@ pub struct Mora {
     pub consonant: &'static str,
     /// The vowel it ends on: a, i, u, e, o or n.
     pub vowel: &'static str,
+    /// An English consonant with no vowel after it, which Japanese would
+    /// give one: only the consonant should be heard.
+    pub bare: bool,
 }
 
 /// Kana and romaji for a consonant and a vowel, best first.
@@ -313,6 +316,7 @@ fn mora(consonant: &'static str, vowel: &'static str) -> Mora {
         spellings,
         consonant,
         vowel,
+        bare: false,
     }
 }
 
@@ -321,6 +325,7 @@ fn moraic_n() -> Mora {
         spellings: vec![("ん", "n")],
         consonant: "",
         vowel: "n",
+        bare: false,
     }
 }
 
@@ -367,7 +372,10 @@ fn alone(phone: &str) -> Mora {
         "ch" | "j" => "i",
         _ => "u",
     };
-    mora(consonant, vowel)
+    Mora {
+        bare: true,
+        ..mora(consonant, vowel)
+    }
 }
 
 /// How a bank is laid out.

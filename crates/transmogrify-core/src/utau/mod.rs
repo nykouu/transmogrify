@@ -253,6 +253,12 @@ const REST: f32 = 0.18;
 const CONSONANT: f32 = 0.075;
 const VOWEL: f32 = 0.15;
 const COMMA: f32 = 0.25;
+/// A consonant with no vowel after it takes this share of its word's time
+/// (a syllable takes 1), and keeps this much of the vowel a Japanese bank
+/// says it with (s).
+const BARE_SHARE: f32 = 0.8;
+const BARE_VOWEL: f32 = 0.08;
+const BARE_LAST: f32 = 0.12;
 
 /// A voicebank with what was worked out about it.
 struct Loaded {
@@ -485,7 +491,9 @@ fn notes(words: &[Word], style: Style) -> Vec<Note> {
     for (i, word) in words.iter().enumerate() {
         let gap_before = i == 0 || word.start - words[i - 1].end > REST || words[i - 1].pause;
         if gap_before && last != "-" {
-            close(&mut notes, &last, style, words[i - 1].end);
+            if !last.is_empty() {
+                close(&mut notes, &last, style, words[i - 1].end);
+            }
             last = "-".into();
         }
         match style {
@@ -517,16 +525,21 @@ fn notes(words: &[Word], style: Style) -> Vec<Note> {
             Style::Japanese { kana, vcv, vc } => {
                 let syllables = morae(&word.phones);
                 let spans = share(&syllables, word.start, word.end, |m| {
-                    if m.consonant.is_empty() {
+                    if m.bare {
+                        BARE_SHARE
+                    } else if m.consonant.is_empty() {
                         1.0
                     } else {
                         1.3
                     }
                 });
-                for (mora, (start, end)) in syllables.iter().zip(spans) {
+                for (n, (mora, (start, end))) in syllables.iter().zip(spans).enumerate() {
                     let spelled =
                         |(k, r): &(&str, &str)| if kana { k.to_string() } else { r.to_string() };
-                    if vc && !vcv && last != "-" && !mora.consonant.is_empty() {
+                    // After a consonant on its own, a syllable starts afresh.
+                    let after_bare = last.is_empty();
+                    let vowel_before = last != "-" && !after_bare;
+                    if vc && !vcv && vowel_before && !mora.consonant.is_empty() && !mora.bare {
                         let short = &mora.consonant[..1];
                         notes.push(Note {
                             aliases: vec![
@@ -539,29 +552,57 @@ fn notes(words: &[Word], style: Style) -> Vec<Note> {
                         });
                     }
                     let mut aliases = Vec::new();
+                    if vc && mora.bare && vowel_before && !mora.consonant.is_empty() {
+                        // CVVC banks record “a s”: the consonant with no
+                        // vowel after it.
+                        aliases.push(format!("{last} {}", mora.consonant));
+                        aliases.push(format!("{last} {}", &mora.consonant[..1]));
+                    }
                     for spelling in &mora.spellings {
                         let name = spelled(spelling);
-                        if vcv {
+                        if vcv && vowel_before {
                             aliases.push(format!("{last} {name}"));
                         }
-                        if last == "-" {
+                        if after_bare {
+                            aliases.push(name.clone());
                             aliases.push(format!("- {name}"));
+                        } else {
+                            if last == "-" {
+                                aliases.push(format!("- {name}"));
+                            }
+                            aliases.push(name);
                         }
-                        aliases.push(name);
                     }
+                    let end = if mora.bare {
+                        // Cut the vowel Japanese would add: a breath of it
+                        // carries the consonant, the rest goes. A word's
+                        // last consonant can ring a little longer.
+                        let keep = if n + 1 == syllables.len() {
+                            BARE_LAST
+                        } else {
+                            BARE_VOWEL
+                        };
+                        end.min(start + keep)
+                    } else {
+                        end
+                    };
                     notes.push(Note {
                         aliases,
                         start,
                         end,
                         kind: Kind::Sound,
                     });
-                    last = mora.vowel.to_string();
+                    last = if mora.bare {
+                        String::new()
+                    } else {
+                        mora.vowel.to_string()
+                    };
                 }
             }
         }
     }
     if let Some(word) = words.last() {
-        if last != "-" {
+        if last != "-" && !last.is_empty() {
             close(&mut notes, &last, style, word.end);
         }
     }
@@ -718,7 +759,9 @@ mod tests {
         );
         assert_eq!(
             aliases(&vcv),
-            ["- は", "a ろ", "o わ", "a る", "u ど", "o R"]
+            // “world” ends in consonants alone: る and ど, cut short, with
+            // no vowel carried over.
+            ["- は", "a ろ", "o わ", "a る", "ど"]
         );
         let cvvc = notes(
             &words,
@@ -730,7 +773,7 @@ mod tests {
         );
         assert_eq!(
             aliases(&cvvc),
-            ["- ha", "a r", "ro", "o w", "wa", "a r", "ru", "u d", "do", "o R"]
+            ["- ha", "a r", "ro", "o w", "wa", "a r", "do"]
         );
         // A pause starts over.
         let apart = [word(&["hh", "ay"], 0.0, 0.3), word(&["hh", "ay"], 1.0, 1.3)];
@@ -932,5 +975,89 @@ mod tests {
         let seconds = sound.len() as f32 / RATE as f32;
         assert!((0.75..1.3).contains(&seconds), "{seconds}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod intelligibility {
+    use super::*;
+
+    const SENTENCES: &[&str] = &[
+        "Hello everyone, welcome to the stream.",
+        "How are you doing today?",
+        "I think we should go left at the next door.",
+        "Can you hear me now?",
+        "That was a really good game, thanks for playing.",
+        "Please pass me the water bottle.",
+        "My favorite color is green.",
+        "We need three more players before we start.",
+        "Turn the music down a little bit.",
+        "Where did you put my keys?",
+        "This is the best pizza in town.",
+        "Let me know when you are ready.",
+        "The train leaves at seven tomorrow morning.",
+        "Watch out for the dog behind the fence.",
+        "I just finished reading that book.",
+        "Could you send me the file again?",
+    ];
+
+    fn words(text: &str) -> Vec<String> {
+        text.split_whitespace()
+            .map(|w| {
+                w.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_lowercase()
+            })
+            .filter(|w| !w.is_empty())
+            .collect()
+    }
+
+    /// Word error rate: edits needed to turn `got` into `want`, per word.
+    fn wer(want: &[String], got: &[String]) -> f32 {
+        let mut row: Vec<usize> = (0..=got.len()).collect();
+        for (i, w) in want.iter().enumerate() {
+            let mut prev = row[0];
+            row[0] = i + 1;
+            for (j, g) in got.iter().enumerate() {
+                let cost = usize::from(w != g);
+                let next = (row[j + 1] + 1).min(row[j] + 1).min(prev + cost);
+                prev = row[j + 1];
+                row[j + 1] = next;
+            }
+        }
+        row[got.len()] as f32 / want.len().max(1) as f32
+    }
+
+    /// How much of what a voicebank says the speech recognition gets back.
+    /// `UTAU_MODELS`, and `UTAU_BANKS` as folders separated by `:`.
+    #[test]
+    #[ignore]
+    fn recognised_words() {
+        let models = PathBuf::from(std::env::var("UTAU_MODELS").unwrap());
+        let transcriber = crate::stt::Transcriber::load(&models, 2).unwrap();
+        let mut voice = UtauVoice::load(&models.join(crate::models::ENGLISH_LEXICON)).unwrap();
+        for bank in std::env::var("UTAU_BANKS").unwrap().split(':') {
+            let params = VoiceParams {
+                voicebank: Some(Arc::new(UtauSettings {
+                    folder: bank.into(),
+                    pitch: 0.0,
+                    expression: 1.0,
+                })),
+                ..VoiceParams::default()
+            };
+            let mut total = 0.0;
+            for sentence in SENTENCES {
+                let sound = voice.synthesize(sentence, &params).unwrap();
+                let sound = bank::resample(&sound, RATE, 16_000);
+                let heard = transcriber.transcribe(&sound);
+                let error = wer(&words(sentence), &words(&heard));
+                total += error;
+                println!("  {:>4.0}%  {sentence} -> {heard}", error * 100.0);
+            }
+            println!(
+                "{}: {:.0}% of words wrong\n",
+                Path::new(bank).file_name().unwrap().to_string_lossy(),
+                total / SENTENCES.len() as f32 * 100.0
+            );
+        }
     }
 }

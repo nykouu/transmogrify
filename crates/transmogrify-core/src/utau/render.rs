@@ -41,8 +41,8 @@ pub struct Note {
 }
 
 /// A note with its recording found.
-struct Placed<'a> {
-    entry: &'a Entry,
+struct Placed {
+    entry: Entry,
     /// When its note starts, and where the sound begins and ends (s).
     start: f32,
     begin: f32,
@@ -54,6 +54,30 @@ struct Placed<'a> {
 
 fn ms(value: f32) -> f32 {
     value / 1000.0
+}
+
+/// `entry`, with what comes before its note cut so that, less the blend,
+/// it takes at most half of the `room` (s) since the note before started.
+/// The recording is cut rather than moved, so its consonant still falls
+/// where the note starts.
+fn fit(entry: &Entry, room: f32) -> Entry {
+    let mut entry = entry.clone();
+    let reach = entry.preutterance - entry.overlap.max(0.0);
+    let most = (room * 1000.0 / 2.0).max(0.0);
+    if reach <= most || reach <= 0.0 {
+        return entry;
+    }
+    let scale = most / reach;
+    let preutterance = entry.preutterance * scale;
+    let cut = entry.preutterance - preutterance;
+    entry.offset += cut;
+    entry.consonant = (entry.consonant - cut).max(0.0);
+    if entry.cutoff < 0.0 {
+        entry.cutoff = (entry.cutoff + cut).min(-1.0);
+    }
+    entry.preutterance = preutterance;
+    entry.overlap = entry.overlap.max(0.0) * scale;
+    entry
 }
 
 /// Where the sound of an entry is in its recording, in samples.
@@ -102,10 +126,17 @@ pub fn render(
                 continue;
             }
         }
+        // Like UTAU, a sound that would reach back over more than half of
+        // the note before is fitted in: a CVVC “a s” often carries half a
+        // second of vowel, far more than a spoken syllable lasts.
+        let entry = match placed.last() {
+            Some(before) => fit(entry, start - before.start),
+            None => entry.clone(),
+        };
         placed.push(Placed {
+            begin: start - ms(entry.preutterance),
             entry,
             start,
-            begin: start - ms(entry.preutterance),
             end: note.end,
             fade_in: EDGE,
             fade_out: EDGE,
@@ -130,7 +161,7 @@ pub fn render(
         let here = &placed[i];
         let natural = {
             let length = bank.recording(&here.entry.file)?.len();
-            let (start, end) = span(here.entry, length);
+            let (start, end) = span(&here.entry, length);
             (end - start) as f32 / RATE as f32
         };
         let mut end = if here.end.is_nan() {
@@ -158,7 +189,7 @@ pub fn render(
         let length = ((p.end - p.begin) * RATE as f32) as usize;
         let begin = p.begin;
         let target = |sample: usize| pitch_at(begin + sample as f32 / RATE as f32);
-        let mut sound = stretch(&recording, p.entry, length, &target);
+        let mut sound = stretch(&recording, &p.entry, length, &target);
         fade(&mut sound, p.fade_in, p.fade_out);
         let at = at.min(out.len());
         for (slot, sample) in out[at..].iter_mut().zip(sound) {
@@ -367,5 +398,29 @@ mod tests {
             let ratio = level(&out[length / 4..length * 3 / 4]) / level(&recording);
             assert!((0.7..1.4).contains(&ratio), "{hz} Hz: {ratio}");
         }
+    }
+
+    #[test]
+    fn long_leads_are_fitted_in() {
+        // A CVVC “a s”: 494 ms of vowel before the consonant.
+        let vc = Entry {
+            file: std::path::PathBuf::new(),
+            offset: 1004.0,
+            consonant: 494.0,
+            cutoff: -559.0,
+            preutterance: 494.0,
+            overlap: 165.0,
+        };
+        // After a syllable 0.2 s long, it may reach back 0.1 s, less the
+        // blend: both shrink, and the recording loses as much from its start.
+        let fitted = fit(&vc, 0.2);
+        let reach = fitted.preutterance - fitted.overlap;
+        assert!((reach - 100.0).abs() < 0.01, "{fitted:?}");
+        let cut = vc.preutterance - fitted.preutterance;
+        assert!((fitted.offset - (vc.offset + cut)).abs() < 0.01);
+        assert!((fitted.offset + fitted.preutterance - 1498.0).abs() < 0.01);
+        assert!((fitted.cutoff - (vc.cutoff + cut)).abs() < 0.01);
+        // With room, nothing changes.
+        assert_eq!(fit(&vc, 1.0), vc);
     }
 }
