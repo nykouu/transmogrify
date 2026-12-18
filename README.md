@@ -91,6 +91,27 @@ Nothing in a voice file is ever run. `scripts/spike-rvc.py` compares settings
 for a voice, and `scripts/make-rvc-graphs.py` writes the networks in
 `crates/transmogrify-core/rvc`.
 
+### UTAU voices
+
+A UTAU voicebank sings what you say: speech recognition finds the words, and
+the voicebank sings them with the melody and timing of your own voice. Typed
+text is sung too, with a speaking melody. Like cloned voices, it answers when
+you pause.
+
+Choose **New Voice → UTAU Voicebank**, then the voicebank's folder or the
+`.zip` it came in. Its name and picture are filled in from the voicebank.
+
+- Japanese voicebanks (CV, VCV and CVVC, in kana or romaji) and English
+  ARPAsing ones work. Speak English: a Japanese voicebank sings it the way
+  Japanese would borrow it ("hello" becomes "ha ro"). English VCCV voicebanks
+  do not work yet.
+- **Pitch** is in semitones above the voicebank's own voice, and
+  **Expression** is how much the pitch moves compared to yours.
+- Voicebanks with several pitches, `prefix.map` and OpenUtau's
+  `character.yaml` work, and so do older ones with Shift-JIS names.
+- Check each voicebank's terms: many allow only personal, noncommercial use.
+  The voicebank is copied into the voice, and exported voices include it.
+
 ## Trying it
 
 1. Start the app. The Microphone meter should move when you talk.
@@ -311,6 +332,7 @@ redistributing a model with the app.
 | ONNX Runtime (Microsoft’s build for graphics cards) | Optional: running RVC voices | MIT |
 | Kyutai Pocket TTS | Alternative cloning, and the default voice’s sample | Weights CC-BY-4.0 |
 | Supertonic 3 | Built-in voices | Weights OpenRAIL-M |
+| UTAU voicebanks you add | UTAU voices | Each voicebank’s own terms |
 
 ## Translations
 

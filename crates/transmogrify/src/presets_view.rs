@@ -148,6 +148,8 @@ pub fn rebuild(state: &State) {
             PresetVoice::Builtin { .. } => tr("Built-in voice"),
             // Translators: a kind of voice; RVC is a name.
             PresetVoice::Rvc { .. } => tr("RVC"),
+            // Translators: a kind of voice; UTAU is a name.
+            PresetVoice::Utau { .. } => tr("UTAU"),
         };
         let is_active = active.is_preset(&preset.id);
         let voice = ActiveVoice::Preset(preset.id.clone());
@@ -363,8 +365,11 @@ fn edit(state: &Rc<State>, id: &str) {
         _ => None,
     };
     let manner = match preset.voice {
-        PresetVoice::Rvc { pitch, expression } => {
+        PresetVoice::Rvc { pitch, expression } | PresetVoice::Utau { pitch, expression } => {
             let rows = manner_rows(pitch, expression);
+            if matches!(preset.voice, PresetVoice::Utau { .. }) {
+                rows.0.set_subtitle(&utau_pitch_hint());
+            }
             list.append(&rows.0);
             list.append(&rows.1);
             Some(rows)
@@ -436,9 +441,10 @@ fn edit(state: &Rc<State>, id: &str) {
                 };
             }
             if let Some((pitch, expression)) = &manner {
-                edited.voice = PresetVoice::Rvc {
-                    pitch: pitch.value() as f32,
-                    expression: expression.value() as f32,
+                let (pitch, expression) = (pitch.value() as f32, expression.value() as f32);
+                edited.voice = match edited.voice {
+                    PresetVoice::Utau { .. } => PresetVoice::Utau { pitch, expression },
+                    _ => PresetVoice::Rvc { pitch, expression },
                 };
             }
             if let Err(err) = state.store.save(&edited) {
@@ -460,6 +466,11 @@ fn edit(state: &Rc<State>, id: &str) {
 }
 
 /// How an RVC voice follows the speaker: pitch and expression.
+/// What the Pitch row means for a UTAU voice.
+pub fn utau_pitch_hint() -> String {
+    tr("Semitones above the voicebank’s own voice")
+}
+
 pub fn manner_rows(pitch: f32, expression: f32) -> (adw::SpinRow, adw::SpinRow) {
     let limit = f64::from(MAX_PITCH);
     let pitch_row = adw::SpinRow::with_range(-limit, limit, 1.0);
@@ -541,6 +552,7 @@ pub fn confirm_import(state: &Rc<State>, path: &std::path::Path) {
     let body = match preset.voice {
         PresetVoice::Cloned | PresetVoice::Rvc { .. } => tr("This voice imitates a recording of a person. Only add voices you have permission to use"),
         PresetVoice::Builtin { .. } => tr("This voice uses one of the built-in speakers"),
+        PresetVoice::Utau { .. } => tr("This voice sings with a UTAU voicebank. Check that its terms allow how you will use it"),
     };
     let dialog = adw::AlertDialog::builder()
         // Translators: {} is the name of a voice.

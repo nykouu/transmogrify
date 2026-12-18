@@ -43,6 +43,14 @@ impl ReferenceClip {
     }
 }
 
+/// How something was said: the recording of a phrase, at 16 kHz, and when
+/// each of its words was said in it (seconds).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Melody {
+    pub audio: Vec<f32>,
+    pub words: Vec<(f32, f32)>,
+}
+
 /// Per-utterance voice settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoiceParams {
@@ -59,6 +67,10 @@ pub struct VoiceParams {
     /// Use compressed weights if the model has them: about twice as fast,
     /// but rougher and less like the sample.
     pub light: bool,
+    /// The voicebank, for UTAU voices.
+    pub voicebank: Option<Arc<crate::utau::UtauSettings>>,
+    /// How the words were said, for voices that follow it.
+    pub melody: Option<Arc<Melody>>,
 }
 
 impl Default for VoiceParams {
@@ -69,6 +81,8 @@ impl Default for VoiceParams {
             reference: None,
             steps: None,
             light: false,
+            voicebank: None,
+            melody: None,
         }
     }
 }
@@ -118,6 +132,9 @@ pub enum VoiceModel {
     Supertonic,
     /// Qwen3-TTS: the most natural voice cloning. Needs a graphics card.
     Qwen,
+    /// A UTAU voicebank, which sings what was said. Not offered as a
+    /// default voice: each needs its own bank.
+    Utau,
 }
 
 impl VoiceModel {
@@ -135,6 +152,8 @@ impl VoiceModel {
             VoiceModel::Pocket => "sherpa-onnx-pocket-tts-int8-2026-01-26",
             VoiceModel::Supertonic => "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
             VoiceModel::Qwen => crate::qwen::TALKER,
+            // Only the dictionary.
+            VoiceModel::Utau => ".",
         }
     }
 
@@ -143,6 +162,7 @@ impl VoiceModel {
         match self {
             VoiceModel::Zip => &[VOCODER_MODEL, ENGLISH_LEXICON],
             VoiceModel::Qwen => &[crate::qwen::CODEC],
+            VoiceModel::Utau => &[ENGLISH_LEXICON],
             VoiceModel::Pocket | VoiceModel::Supertonic => &[],
         }
     }
@@ -159,6 +179,7 @@ impl VoiceModel {
             VoiceModel::Pocket => "pocket",
             VoiceModel::Supertonic => "supertonic",
             VoiceModel::Qwen => "qwen",
+            VoiceModel::Utau => "utau",
         }
     }
 
@@ -180,6 +201,9 @@ impl VoiceModel {
             VoiceModel::Pocket => Box::new(SherpaVoice::pocket(dir, threads)?),
             VoiceModel::Supertonic => Box::new(SherpaVoice::supertonic(dir, threads)?),
             VoiceModel::Qwen => Box::new(crate::qwen_host::RemoteQwen::load(models_root)?),
+            VoiceModel::Utau => Box::new(crate::utau::UtauVoice::load(
+                &models_root.join(ENGLISH_LEXICON),
+            )?),
         })
     }
 }
@@ -303,7 +327,7 @@ impl VoiceBackend for SherpaVoice {
         VoiceCaps {
             cloning: self.model != VoiceModel::Supertonic,
             speakers: match self.model {
-                VoiceModel::Zip | VoiceModel::Pocket | VoiceModel::Qwen => 0,
+                VoiceModel::Zip | VoiceModel::Pocket | VoiceModel::Qwen | VoiceModel::Utau => 0,
                 VoiceModel::Supertonic => self.tts.num_speakers(),
             },
         }
@@ -372,7 +396,7 @@ impl VoiceBackend for SherpaVoice {
                 config.num_steps = params.steps.unwrap_or(8).clamp(2, 16);
                 extra.insert("lang".to_string(), serde_json::json!("en"));
             }
-            VoiceModel::Qwen => unreachable!("has a backend of its own"),
+            VoiceModel::Qwen | VoiceModel::Utau => unreachable!("has a backend of its own"),
         }
         config.extra = Some(extra);
 

@@ -29,7 +29,7 @@ use crate::live::{self, LiveVoice};
 use crate::models::{stt_installed, voice_installed};
 use crate::reference;
 use crate::stt::{PhraseListener, SpeechToText, Transcriber, DEFAULT_PAUSE_SECS};
-use crate::tts::{default_reference, ReferenceClip, VoiceBackend, VoiceModel, VoiceParams};
+use crate::tts::{default_reference, Melody, ReferenceClip, VoiceBackend, VoiceModel, VoiceParams};
 use crate::SAMPLE_RATE;
 
 /// Which voice model to use, and how.
@@ -81,11 +81,17 @@ enum Job {
         text: String,
         /// When the words were said (or typed).
         heard_at: Instant,
+        /// How it was said, if it was said.
+        melody: Option<Arc<Melody>>,
         /// Typed text is spoken even while the real voice is selected.
         typed: bool,
     },
     /// Words that will be spoken if the pause after them lasts.
-    Guess { text: String, fate: Arc<Fate> },
+    Guess {
+        text: String,
+        melody: Option<Arc<Melody>>,
+        fate: Arc<Fate>,
+    },
     /// Switch to another voice.
     SetVoice(VoiceSelection),
     /// Synthesize a sample with some voice, for the user only.
@@ -287,6 +293,7 @@ impl Pipeline {
             let _ = self.jobs.send(Job::Speak {
                 text: text.to_string(),
                 heard_at: Instant::now(),
+                melody: None,
                 typed: true,
             });
         }
@@ -429,7 +436,8 @@ fn listen_loop(
                         fate: fate.clone(),
                     });
                     let text = hypothesis.text.clone();
-                    if jobs.send(Job::Guess { text, fate }).is_err() {
+                    let melody = hypothesis.melody.clone();
+                    if jobs.send(Job::Guess { text, melody, fate }).is_err() {
                         return Ok(());
                     }
                 }
@@ -459,6 +467,7 @@ fn listen_loop(
             let job = Job::Speak {
                 text: hypothesis.text,
                 heard_at,
+                melody: hypothesis.melody,
                 typed: false,
             };
             if jobs.send(job).is_err() {
@@ -544,15 +553,16 @@ impl Speaker {
                 Job::Speak {
                     text,
                     heard_at,
+                    melody,
                     typed,
                 } => {
                     if typed || self.speaking.load(Ordering::Relaxed) {
                         let fate = Fate::default();
                         let _ = fate.heard_at.set(heard_at);
-                        self.answer(&text, typed, &fate);
+                        self.answer(&text, melody, typed, &fate);
                     }
                 }
-                Job::Guess { text, fate } => {
+                Job::Guess { text, melody, fate } => {
                     if self.possible(self.selection.clone()).model != VoiceModel::Qwen {
                         // The others cannot be interrupted, so wait first.
                         while fate.heard_at.get().is_none() {
@@ -563,7 +573,7 @@ impl Speaker {
                         }
                     }
                     if !self.gone(&fate) {
-                        self.answer(&text, false, &fate);
+                        self.answer(&text, melody, false, &fate);
                     }
                 }
                 Job::Preview { text, voice } => {
@@ -589,8 +599,11 @@ impl Speaker {
 
     /// Speaks a phrase, sentence by sentence. The sound is held back until
     /// `fate` says that the phrase is over, and dropped if it was not.
-    fn answer(&mut self, text: &str, typed: bool, fate: &Fate) {
-        let selection = self.selection.clone();
+    fn answer(&mut self, text: &str, melody: Option<Arc<Melody>>, typed: bool, fate: &Fate) {
+        let mut selection = self.selection.clone();
+        // A voice that follows how it was said needs all of it at once.
+        let whole = selection.params.voicebank.is_some();
+        selection.params.melody = melody.filter(|_| whole);
         let started = Instant::now();
         let mut held: Vec<f32> = Vec::new();
         let mut first_sound: Option<Duration> = None;
@@ -620,7 +633,12 @@ impl Speaker {
             }
             speaker.play(&std::mem::take(held), typed)
         };
-        for line in sentences(&punctuate(text)) {
+        let lines = if whole {
+            vec![text.to_string()]
+        } else {
+            sentences(&punctuate(text))
+        };
+        for line in lines {
             let result = self.speak(&line, &selection, &mut |speaker, samples| {
                 held.extend_from_slice(samples);
                 release(speaker, &mut held)

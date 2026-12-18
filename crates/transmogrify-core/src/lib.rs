@@ -24,6 +24,7 @@ pub mod sounds;
 pub mod spoken;
 pub mod stt;
 pub mod tts;
+pub mod utau;
 pub mod wav;
 
 /// Sample rate used throughout the pipeline. PipeWire resamples at the edges.

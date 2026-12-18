@@ -8,15 +8,17 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use transmogrify_core::models::{models_dir, voice_installed};
+use transmogrify_core::models::{models_dir, stt_installed, voice_installed};
 use transmogrify_core::pipeline::VoiceSelection;
-use transmogrify_core::presets::{ActiveVoice, CloneEngine, NewVoice, DEFAULT_EXPRESSION};
-use transmogrify_core::rvc;
+use transmogrify_core::presets::{
+    ActiveVoice, CloneEngine, NewVoice, DEFAULT_EXPRESSION, DEFAULT_UTAU_EXPRESSION,
+};
 use transmogrify_core::tts::{ReferenceClip, VoiceModel, VoiceParams};
+use transmogrify_core::{rvc, utau};
 use transmogrify_core::{wav, SAMPLE_RATE};
 
 use crate::i18n::tr;
-use crate::presets_view::{self, image_filter, manner_rows};
+use crate::presets_view::{self, image_filter, manner_rows, utau_pitch_hint};
 use crate::window::{activate_voice, end_preview, preview, State};
 
 /// Supertonic ships ten speakers.
@@ -129,6 +131,22 @@ pub fn present(state: &Rc<State>) {
             tr("Changes your voice while you speak. Needs a graphics card and a download"),
             "document-open-symbolic",
             "win.download-rvc",
+        ));
+    }
+    let utau_title = tr("UTAU Voicebank");
+    if stt_installed(&root) && voice_installed(&root, VoiceModel::Utau) {
+        methods.append(&method_row(
+            utau_title,
+            tr("Sings what you say, following the melody of your voice"),
+            "audio-x-generic-symbolic",
+            "utau",
+        ));
+    } else {
+        methods.append(&download_row(
+            utau_title,
+            tr("Sings what you say, following the melody of your voice. Needs a download"),
+            "audio-x-generic-symbolic",
+            "win.download-models",
         ));
     }
 
@@ -424,6 +442,7 @@ pub fn present(state: &Rc<State>) {
 
     let rvc_page = rvc_page(state, &dialog, &draft);
     nav.add(&rvc_page);
+    nav.add(&utau_page(state, &dialog, &draft));
 
     dialog.present(Some(&state.widgets.window));
 }
@@ -553,6 +572,221 @@ fn rvc_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw::
         .child(&column)
         .build();
     page(&tr("RVC Voice"), "rvc", &scroll, Some(&create))
+}
+
+/// Step 2d: a UTAU voicebank.
+fn utau_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw::NavigationPage {
+    let bank: Rc<RefCell<Option<PathBuf>>> = Rc::default();
+    let name = adw::EntryRow::builder().title(tr("Name")).build();
+    let picture = picture_row(state, draft);
+    let (pitch, expression) = manner_rows(0.0, DEFAULT_UTAU_EXPRESSION);
+    pitch.set_subtitle(&utau_pitch_hint());
+    let terms = gtk::CheckButton::builder()
+        .valign(gtk::Align::Center)
+        .build();
+    let terms_row = adw::ActionRow::builder()
+        .title(tr("The voicebank’s terms allow how I will use it"))
+        .activatable_widget(&terms)
+        .build();
+    terms_row.add_prefix(&terms);
+    let create = create_button();
+
+    let update = Rc::new({
+        let (bank, name) = (bank.clone(), name.clone());
+        let (terms, create) = (terms.clone(), create.clone());
+        move || {
+            create.set_sensitive(
+                bank.borrow().is_some() && !name.text().trim().is_empty() && terms.is_active(),
+            );
+        }
+    });
+    update();
+    name.connect_changed({
+        let update = update.clone();
+        move |_| update()
+    });
+    terms.connect_toggled({
+        let update = update.clone();
+        move |_| update()
+    });
+
+    let bank_row = adw::ActionRow::builder()
+        .title(tr("Voicebank"))
+        .subtitle(tr("A voicebank folder, or the .zip it came in"))
+        .build();
+    let choose_folder = gtk::Button::builder()
+        .label(tr("Folder…"))
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    let choose_file = gtk::Button::builder()
+        // Translators: a button that opens a .zip file.
+        .label(tr("Zip…"))
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    bank_row.add_suffix(&choose_folder);
+    bank_row.add_suffix(&choose_file);
+
+    // Reads what the voicebank says about itself, to fill in the rest.
+    let chosen = Rc::new({
+        let (state, draft, bank, update) =
+            (state.clone(), draft.clone(), bank.clone(), update.clone());
+        let (bank_row, name, picture) =
+            (bank_row.downgrade(), name.downgrade(), picture.downgrade());
+        move |path: PathBuf| {
+            let (state, draft, bank, update) =
+                (state.clone(), draft.clone(), bank.clone(), update.clone());
+            let (bank_row, name, picture) = (bank_row.clone(), name.clone(), picture.clone());
+            glib::spawn_future_local(async move {
+                let source = path.clone();
+                let about = gio::spawn_blocking(move || utau::about(&source)).await;
+                let (Some(bank_row), Some(name), Some(picture)) =
+                    (bank_row.upgrade(), name.upgrade(), picture.upgrade())
+                else {
+                    return;
+                };
+                let about = match about {
+                    Ok(Ok(about)) => about,
+                    Ok(Err(err)) => {
+                        log::warn!("not a voicebank: {}: {err:#}", path.display());
+                        state.toast(&tr("That is not a UTAU voicebank"));
+                        return;
+                    }
+                    Err(_) => return,
+                };
+                show_file(&bank_row, &path);
+                if name.text().trim().is_empty() {
+                    let fallback = path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    name.set_text(about.name.as_deref().unwrap_or(&fallback));
+                }
+                if draft.picture.borrow().is_none() {
+                    if let Some(saved) = about.image.and_then(|(_, bytes)| save_picture(&bytes)) {
+                        picture.set_subtitle(&tr("From the voicebank"));
+                        draft.picture.replace(Some(saved));
+                    }
+                }
+                bank.replace(Some(path));
+                update();
+            });
+        }
+    });
+    choose_folder.connect_clicked({
+        let (state, chosen) = (state.clone(), chosen.clone());
+        move |_| {
+            let chooser = gtk::FileDialog::builder().title(tr("Voicebank")).build();
+            let chosen = chosen.clone();
+            chooser.select_folder(
+                Some(&state.widgets.window),
+                gio::Cancellable::NONE,
+                move |result| {
+                    if let Some(path) = result.ok().and_then(|file| file.path()) {
+                        chosen(path);
+                    }
+                },
+            );
+        }
+    });
+    choose_file.connect_clicked({
+        let (state, chosen) = (state.clone(), chosen.clone());
+        move |_| {
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some(&tr("Voicebank archives")));
+            filter.add_suffix("zip");
+            filter.add_suffix("uar");
+            let chooser = gtk::FileDialog::builder()
+                .title(tr("Voicebank"))
+                .default_filter(&filter)
+                .build();
+            let chosen = chosen.clone();
+            chooser.open(
+                Some(&state.widgets.window),
+                gio::Cancellable::NONE,
+                move |result| {
+                    if let Some(path) = result.ok().and_then(|file| file.path()) {
+                        chosen(path);
+                    }
+                },
+            );
+        }
+    });
+
+    create.connect_clicked({
+        let (state, dialog, draft) = (state.clone(), dialog.clone(), draft.clone());
+        let name = name.clone();
+        let (pitch, expression) = (pitch.clone(), expression.clone());
+        move |button| {
+            let Some(bank) = bank.borrow().clone() else {
+                return;
+            };
+            button.set_sensitive(false);
+            // Voicebanks are hundreds of megabytes.
+            let work = {
+                let store = state.store.clone();
+                let (name, picture) = (name.text().to_string(), draft.picture.borrow().clone());
+                let (pitch, expression) = (pitch.value() as f32, expression.value() as f32);
+                gio::spawn_blocking(move || {
+                    let voice = NewVoice::Utau {
+                        bank: &bank,
+                        pitch,
+                        expression,
+                    };
+                    store.create(&name, voice, 1.0, picture.as_deref())
+                })
+            };
+            let (state, dialog, button) = (state.clone(), dialog.clone(), button.clone());
+            glib::spawn_future_local(async move {
+                match work.await {
+                    Ok(Ok(preset)) => use_new(&state, &dialog, &preset.id),
+                    Ok(Err(err)) => {
+                        log::error!("could not add the voicebank: {err:#}");
+                        state.toast(&tr("That voicebank cannot be used"));
+                        button.set_sensitive(true);
+                    }
+                    Err(_) => button.set_sensitive(true),
+                }
+            });
+        }
+    });
+
+    let hint = gtk::Label::builder()
+        .label(tr("Japanese and English (ARPAsing) voicebanks work. Speak English: Japanese voicebanks sing it as Japanese would"))
+        .css_classes(["caption", "dimmed"])
+        .wrap(true)
+        .xalign(0.0)
+        .build();
+    let files = boxed_list(&[bank_row.upcast_ref()]);
+    let sound = boxed_list(&[pitch.upcast_ref(), expression.upcast_ref()]);
+    let details = boxed_list(&[
+        name.upcast_ref(),
+        picture.upcast_ref(),
+        terms_row.upcast_ref(),
+    ]);
+    let column = column(&[
+        files.upcast_ref(),
+        hint.upcast_ref(),
+        sound.upcast_ref(),
+        details.upcast_ref(),
+    ]);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&column)
+        .build();
+    page(&tr("UTAU Voicebank"), "utau", &scroll, Some(&create))
+}
+
+/// Keeps a voicebank's picture (often a BMP) as a PNG to use for the voice.
+fn save_picture(bytes: &[u8]) -> Option<PathBuf> {
+    let texture = gtk::gdk::Texture::from_bytes(&glib::Bytes::from(bytes)).ok()?;
+    let folder = glib::user_cache_dir().join("transmogrify");
+    std::fs::create_dir_all(&folder).ok()?;
+    let path = folder.join("voicebank-picture.png");
+    texture.save_to_png(&path).ok()?;
+    Some(path)
 }
 
 /// Shows which file was chosen.

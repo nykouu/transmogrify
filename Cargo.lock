@@ -2927,6 +2927,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "bzip2 0.4.4",
+ "encoding_rs",
  "libc",
  "libloading 0.8.9",
  "log",

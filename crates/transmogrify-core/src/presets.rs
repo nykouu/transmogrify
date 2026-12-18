@@ -10,6 +10,7 @@
 //!     icon.png         optional picture
 //!     voice.pth        the RVC voice (RVC voices only)
 //!     voice.index      its examples, optional
+//!     voicebank/       the UTAU voicebank (UTAU voices only)
 //! ```
 //!
 //! Folders are self-contained so a preset can be shared by copying it.
@@ -32,6 +33,7 @@ const PRESET_FILE: &str = "preset.toml";
 const SAMPLE_FILE: &str = "reference.wav";
 const RVC_FILE: &str = "voice.pth";
 const RVC_INDEX_FILE: &str = "voice.index";
+const VOICEBANK_DIR: &str = "voicebank";
 const ACTIVE_FILE: &str = "active";
 const MANIFEST_FILE: &str = "manifest.toml";
 
@@ -49,7 +51,8 @@ const MAX_SAMPLE_BYTES: u64 = 50 * 1024 * 1024;
 struct Manifest {
     format: u32,
     app_version: String,
-    /// Voice model the preset needs (`zipvoice`, `supertonic` or `rvc`).
+    /// Voice model the preset needs (`zipvoice`, `supertonic`, `rvc` or
+    /// `utau`).
     model: String,
 }
 
@@ -99,6 +102,23 @@ pub enum PresetVoice {
         #[serde(default = "default_expression")]
         expression: f32,
     },
+    /// The UTAU voicebank stored beside the preset, which sings what was
+    /// said or typed.
+    Utau {
+        /// Semitones higher than the voicebank's own voice.
+        #[serde(default)]
+        pitch: f32,
+        /// How far the pitch moves, compared to the speaker's.
+        #[serde(default = "default_utau_expression")]
+        expression: f32,
+    },
+}
+
+/// Voicebanks are recorded on one note, so they gain nothing from more.
+pub const DEFAULT_UTAU_EXPRESSION: f32 = 1.0;
+
+fn default_utau_expression() -> f32 {
+    DEFAULT_UTAU_EXPRESSION
 }
 
 /// Most people speak more evenly than the recordings voices are made from.
@@ -144,6 +164,7 @@ impl Preset {
             PresetVoice::Cloned => VoiceModel::Zip.id(),
             PresetVoice::Builtin { .. } => VoiceModel::Supertonic.id(),
             PresetVoice::Rvc { .. } => "rvc",
+            PresetVoice::Utau { .. } => VoiceModel::Utau.id(),
         }
     }
 
@@ -207,6 +228,12 @@ pub enum NewVoice<'a> {
     Rvc {
         model: &'a Path,
         index: Option<&'a Path>,
+        pitch: f32,
+        expression: f32,
+    },
+    /// A UTAU voicebank: a folder or a `.zip` archive with one.
+    Utau {
+        bank: &'a Path,
         pitch: f32,
         expression: f32,
     },
@@ -314,6 +341,14 @@ impl PresetStore {
                     rvc::install(model, index, &file, &beside)?;
                     PresetVoice::Rvc { pitch, expression }
                 }
+                NewVoice::Utau {
+                    bank,
+                    pitch,
+                    expression,
+                } => {
+                    crate::utau::install(bank, &folder.join(VOICEBANK_DIR))?;
+                    PresetVoice::Utau { pitch, expression }
+                }
             };
             let icon = match icon {
                 Some(source) => Some(copy_icon(source, &folder)?),
@@ -400,6 +435,23 @@ impl PresetStore {
             archive.start_file(name, options)?;
             archive.write_all(&bytes)?;
         }
+        if matches!(preset.voice, PresetVoice::Utau { .. }) {
+            // Recordings hardly get smaller either.
+            let options = options
+                .compression_method(zip::CompressionMethod::Stored)
+                .large_file(true);
+            let bank = folder.join(VOICEBANK_DIR);
+            for path in files_in(&bank)? {
+                let name = path
+                    .strip_prefix(&bank)?
+                    .components()
+                    .fold(VOICEBANK_DIR.to_string(), |name, part| {
+                        format!("{name}/{}", part.as_os_str().to_string_lossy())
+                    });
+                archive.start_file(name, options)?;
+                std::io::copy(&mut std::fs::File::open(&path)?, &mut archive)?;
+            }
+        }
         if preset.is_live() {
             // These hardly get smaller.
             let options = options
@@ -457,6 +509,10 @@ impl PresetStore {
             if preset.is_live() {
                 copy_rvc(source, &folder)?;
             }
+            if matches!(preset.voice, PresetVoice::Utau { .. }) {
+                let prefix = format!("{VOICEBANK_DIR}/");
+                crate::utau::install_from(source, &prefix, &folder.join(VOICEBANK_DIR))?;
+            }
             self.save(&preset)
         })();
         if result.is_err() {
@@ -478,9 +534,17 @@ impl PresetStore {
             }
             PresetVoice::Builtin { speaker } => params.speaker = speaker,
             PresetVoice::Rvc { .. } => bail!("this voice cannot read text"),
+            PresetVoice::Utau { pitch, expression } => {
+                params.voicebank = Some(Arc::new(crate::utau::UtauSettings {
+                    folder: self.folder(&preset.id).join(VOICEBANK_DIR),
+                    pitch,
+                    expression,
+                }));
+            }
         }
         let model = match preset.voice {
             PresetVoice::Cloned => preset.engine.model(&models_dir()),
+            PresetVoice::Utau { .. } => VoiceModel::Utau,
             _ => VoiceModel::Supertonic,
         };
         Ok(VoiceSelection { model, params })
@@ -591,6 +655,20 @@ fn read_export(source: &Path) -> Result<Export> {
             *expression = expression.clamp(low, high);
             None
         }
+        PresetVoice::Utau {
+            ref mut pitch,
+            ref mut expression,
+        } => {
+            let prefix = format!("{VOICEBANK_DIR}/");
+            let has_bank = archive.file_names().any(|name| name.starts_with(&prefix));
+            if !has_bank {
+                bail!("the voice file has no voicebank");
+            }
+            let (low, high) = EXPRESSION_RANGE;
+            *pitch = pitch.clamp(-MAX_PITCH, MAX_PITCH);
+            *expression = expression.clamp(low, high);
+            None
+        }
     };
 
     // Only a picture with one of the known names is accepted; anything
@@ -627,6 +705,24 @@ fn copy_rvc(source: &Path, folder: &Path) -> Result<()> {
     }
     let index = Some(folder.join(RVC_INDEX_FILE)).filter(|index| index.is_file());
     rvc::check(&folder.join(RVC_FILE), index.as_deref())
+}
+
+/// Every file in a folder and the folders inside it.
+fn files_in(folder: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for item in std::fs::read_dir(folder)
+        .with_context(|| format!("cannot read {}", folder.display()))?
+        .flatten()
+    {
+        let kind = item.file_type()?;
+        if kind.is_dir() {
+            files.extend(files_in(&item.path())?);
+        } else if kind.is_file() {
+            files.push(item.path());
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// Reads one named entry, refusing anything larger than `limit`.
@@ -723,6 +819,45 @@ mod tests {
         archive.write_all(&std::fs::read(&source).unwrap()).unwrap();
         archive.finish().unwrap();
         assert!(store.create("Zipped", voice(&zip), 1.0, None).is_ok());
+        let _ = std::fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn utau_voices_are_kept_and_shared() {
+        let store = temp_store("utau");
+        let source = store.dir.join("source");
+        crate::utau::bank::tests::bank(&source);
+        let voice = NewVoice::Utau {
+            bank: &source,
+            pitch: 3.0,
+            expression: 1.0,
+        };
+        let preset = store.create("Teto", voice, 1.0, None).unwrap();
+        assert_eq!(preset.model_id(), "utau");
+        let selection = store.selection(&preset).unwrap();
+        assert_eq!(selection.model, VoiceModel::Utau);
+        let settings = selection.params.voicebank.unwrap();
+        assert_eq!(settings.pitch, 3.0);
+        assert!(settings.folder.join("oto.ini").is_file());
+        assert!(store.live_voice(&preset).is_none());
+
+        let file = store.dir.join("teto.voicepreset");
+        store.export(&preset, &file).unwrap();
+        let imported = store.import(&file).unwrap();
+        assert_eq!(imported.voice, preset.voice);
+        let folder = store.folder(&imported.id).join(VOICEBANK_DIR);
+        assert!(folder.join("high/oto.ini").is_file() && folder.join("あ.wav").is_file());
+        assert!(crate::utau::bank::Bank::open(&folder).is_ok());
+
+        // A voicebank that is not one is not kept.
+        std::fs::create_dir_all(store.dir.join("empty")).unwrap();
+        let voice = NewVoice::Utau {
+            bank: &store.dir.join("empty"),
+            pitch: 0.0,
+            expression: 1.0,
+        };
+        assert!(store.create("Nothing", voice, 1.0, None).is_err());
+        assert!(!store.folder("nothing").exists());
         let _ = std::fs::remove_dir_all(&store.dir);
     }
 

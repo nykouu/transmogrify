@@ -17,6 +17,7 @@ use sherpa_onnx::{
 
 use crate::models::{find_onnx, required, STT_MODEL, VAD_MODEL, VERBATIM_MODEL};
 use crate::numbers;
+use crate::tts::Melody;
 
 /// Sample rate the speech models work at.
 pub const STT_RATE: u32 = 16_000;
@@ -52,6 +53,8 @@ pub struct Hypothesis {
     pub is_final: bool,
     /// How long ago (in audio time) the last word was spoken.
     pub seconds_since_last_word: f32,
+    /// How the phrase was said, with its text.
+    pub melody: Option<Arc<Melody>>,
 }
 
 /// A speech recognition engine that works on a live stream.
@@ -100,7 +103,19 @@ impl Transcriber {
     /// The model loses words, sometimes all of them, when speech starts or
     /// ends right at the edge, so the phrase is surrounded with silence.
     pub fn transcribe(&self, samples: &[f32]) -> String {
-        let mut text = run(&self.recognizer, samples, PADDING);
+        self.transcribe_timed(samples).0
+    }
+
+    /// Like [`Transcriber::transcribe`], and when each word was said, in
+    /// seconds from the start of `samples`. The times may be fewer than the
+    /// words if numbers were written out.
+    pub fn transcribe_timed(&self, samples: &[f32]) -> (String, Vec<(f32, f32)>) {
+        let (text, words) = run_timed(&self.recognizer, samples, PADDING);
+        (self.checked(samples, text), words)
+    }
+
+    /// Asks again where the first answer is doubtful.
+    fn checked(&self, samples: &[f32], mut text: String) -> String {
         let suspicious = samples.len() > STT_RATE as usize / 2;
         if text.is_empty() && suspicious {
             // Nothing at all from half a second of voice: try again.
@@ -133,8 +148,17 @@ fn load_verbatim(models_root: &Path, threads: i32) -> Result<OfflineRecognizer> 
 }
 
 fn run(recognizer: &OfflineRecognizer, samples: &[f32], padding: usize) -> String {
+    run_timed(recognizer, samples, padding).0
+}
+
+/// The text, and the start and end of each word in `samples` (seconds).
+fn run_timed(
+    recognizer: &OfflineRecognizer,
+    samples: &[f32],
+    padding: usize,
+) -> (String, Vec<(f32, f32)>) {
     if samples.is_empty() {
-        return String::new();
+        return (String::new(), Vec::new());
     }
     // A single invalid sample would abort the whole process inside the
     // recognizer.
@@ -150,14 +174,30 @@ fn run(recognizer: &OfflineRecognizer, samples: &[f32], padding: usize) -> Strin
     let stream = recognizer.create_stream();
     stream.accept_waveform(STT_RATE as i32, &samples);
     recognizer.decode(&stream);
-    let text = stream.get_result().map(|r| r.text).unwrap_or_default();
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some(result) = stream.get_result() else {
+        return (String::new(), Vec::new());
+    };
+    let text = result.text.split_whitespace().collect::<Vec<_>>().join(" ");
     // Noise sometimes yields a lone full stop.
-    if text.chars().any(char::is_alphanumeric) {
-        text
-    } else {
-        String::new()
+    if !text.chars().any(char::is_alphanumeric) {
+        return (String::new(), Vec::new());
     }
+    let mut words: Vec<(f32, f32)> = Vec::new();
+    let shift = padding as f32 / STT_RATE as f32;
+    if let (Some(times), Some(lengths)) = (&result.timestamps, &result.durations) {
+        for (n, token) in result.tokens.iter().enumerate() {
+            let (Some(&at), Some(&length)) = (times.get(n), lengths.get(n)) else {
+                break;
+            };
+            let (start, end) = (at - shift, at - shift + length.max(0.04));
+            // Pieces of a word follow it without a space.
+            match words.last_mut() {
+                Some(word) if !token.starts_with(' ') => word.1 = end,
+                _ => words.push((start, end)),
+            }
+        }
+    }
+    (text, words)
 }
 
 /// Creates the voice activity detector.
@@ -278,7 +318,7 @@ pub struct PhraseListener {
     /// The phrase in progress, or the most recent audio between phrases.
     phrase: Vec<f32>,
     /// Text recognized early, while waiting for the pause to end.
-    eager: Option<String>,
+    eager: Option<(String, Option<Arc<Melody>>)>,
 }
 
 impl PhraseListener {
@@ -292,6 +332,18 @@ impl PhraseListener {
             phrase: Vec::new(),
             eager: None,
         })
+    }
+
+    /// Recognizes the phrase so far, and keeps how it was said.
+    fn heard(&self) -> (String, Option<Arc<Melody>>) {
+        let (text, words) = self.transcriber.transcribe_timed(&self.phrase);
+        let melody = (!text.is_empty()).then(|| {
+            Arc::new(Melody {
+                audio: self.phrase.clone(),
+                words,
+            })
+        });
+        (text, melody)
     }
 
     fn resample(&mut self, sample_rate: u32, samples: &[f32]) {
@@ -330,46 +382,46 @@ impl SpeechToText for PhraseListener {
             self.phrase.extend_from_slice(window);
 
             let step = self.endpointer.step(voice);
-            let (text, is_final) = match step {
+            let (text, is_final, melody) = match step {
                 Step::Quiet => {
                     let extra = self.phrase.len().saturating_sub(PRE_ROLL);
                     self.phrase.drain(..extra);
                     continue;
                 }
-                Step::Started => (String::new(), false),
+                Step::Started => (String::new(), false, None),
                 Step::Speaking => {
                     if !voice || self.eager.take().is_none() {
                         continue;
                     }
                     // The speaker went on after a short pause.
-                    (String::new(), false)
+                    (String::new(), false, None)
                 }
                 Step::Pausing => {
-                    let text = self.transcriber.transcribe(&self.phrase);
-                    self.eager = Some(text.clone());
-                    (text, false)
+                    let heard = self.heard();
+                    self.eager = Some(heard.clone());
+                    (heard.0, false, heard.1)
                 }
                 Step::Ended => {
-                    let text = match self.eager.take() {
-                        Some(text) => text,
-                        None => self.transcriber.transcribe(&self.phrase),
+                    let heard = match self.eager.take() {
+                        Some(heard) => heard,
+                        None => self.heard(),
                     };
                     self.phrase.clear();
-                    (text, true)
+                    (heard.0, true, heard.1)
                 }
                 Step::Discard => {
                     self.eager = None;
                     self.phrase.clear();
-                    (String::new(), true)
+                    (String::new(), true, None)
                 }
                 Step::TooLong => {
                     self.eager = None;
                     let rest = self.phrase.split_off(quietest_cut(&self.phrase));
-                    let text = self.transcriber.transcribe(&self.phrase);
+                    let heard = self.heard();
                     self.endpointer
                         .carry_over(rest.len() as f32 / STT_RATE as f32);
                     self.phrase = rest;
-                    (text, true)
+                    (heard.0, true, heard.1)
                 }
             };
             let waiting = incoming.len() - (index + 1) * WINDOW;
@@ -377,6 +429,7 @@ impl SpeechToText for PhraseListener {
                 text,
                 is_final,
                 seconds_since_last_word: self.endpointer.silence + waiting as f32 / STT_RATE as f32,
+                melody,
             });
         }
         self.incoming = rest.to_vec();
