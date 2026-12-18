@@ -18,7 +18,7 @@ use transmogrify_core::models::{
 };
 use transmogrify_core::osc::{OscCommand, OscServer, OscStatus};
 use transmogrify_core::pipeline::{Pipeline, PipelineEvent, VoiceSelection};
-use transmogrify_core::presets::{ActiveVoice, CloneEngine, Preset, PresetStore};
+use transmogrify_core::presets::{ActiveVoice, CloneEngine, Preset, PresetStore, PresetVoice};
 use transmogrify_core::rvc;
 use transmogrify_core::settings::Settings;
 use transmogrify_core::sounds::Soundboard;
@@ -179,7 +179,7 @@ impl State {
             match selection.model {
                 VoiceModel::Supertonic => selection.params.steps = Some(4),
                 VoiceModel::Zip => selection.params.light = true,
-                VoiceModel::Pocket | VoiceModel::Qwen | VoiceModel::Utau => {}
+                VoiceModel::Pocket | VoiceModel::Qwen | VoiceModel::Utau | VoiceModel::Cloud => {}
             }
         }
         selection
@@ -1138,11 +1138,25 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
                         state.voice_status.set(VoiceStatus::Unavailable);
                     }
                     lost_voice = true;
-                    state.toast(&if pipeline.is_live() {
+                    let online = state
+                        .active_preset()
+                        .is_some_and(|p| matches!(p.voice, PresetVoice::Cloud(_)));
+                    state.toast(&if online {
+                        // Translators: {} says what went wrong, in English.
+                        tr("The online voice cannot be used: {}")
+                            .replace("{}", &glib::markup_escape_text(&message))
+                    } else if pipeline.is_live() {
                         tr("This voice could not be used on the graphics card")
                     } else {
                         tr("This voice’s model is not installed. Download it from the menu")
                     });
+                }
+                PipelineEvent::SpeakFailed(message) => {
+                    // Translators: {} says what went wrong, in English.
+                    state.toast(
+                        &tr("The voice could not speak: {}")
+                            .replace("{}", &glib::markup_escape_text(&message)),
+                    );
                 }
                 PipelineEvent::GraphicsFailed(message) => {
                     log::warn!("the graphics card cannot speak: {message}");

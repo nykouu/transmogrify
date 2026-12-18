@@ -112,6 +112,9 @@ pub enum PresetVoice {
         #[serde(default = "default_utau_expression")]
         expression: f32,
     },
+    /// A voice of an online service. Its key stays in the keyring and is
+    /// never exported.
+    Cloud(crate::cloud::CloudVoice),
 }
 
 /// Voicebanks are recorded on one note, so they gain nothing from more.
@@ -165,6 +168,7 @@ impl Preset {
             PresetVoice::Builtin { .. } => VoiceModel::Supertonic.id(),
             PresetVoice::Rvc { .. } => "rvc",
             PresetVoice::Utau { .. } => VoiceModel::Utau.id(),
+            PresetVoice::Cloud(_) => VoiceModel::Cloud.id(),
         }
     }
 
@@ -231,6 +235,8 @@ pub enum NewVoice<'a> {
         pitch: f32,
         expression: f32,
     },
+    /// A voice of an online service.
+    Cloud(crate::cloud::CloudVoice),
     /// A UTAU voicebank: a folder or a `.zip` archive with one.
     Utau {
         bank: &'a Path,
@@ -349,6 +355,7 @@ impl PresetStore {
                     crate::utau::install(bank, &folder.join(VOICEBANK_DIR))?;
                     PresetVoice::Utau { pitch, expression }
                 }
+                NewVoice::Cloud(voice) => PresetVoice::Cloud(voice),
             };
             let icon = match icon {
                 Some(source) => Some(copy_icon(source, &folder)?),
@@ -534,6 +541,7 @@ impl PresetStore {
             }
             PresetVoice::Builtin { speaker } => params.speaker = speaker,
             PresetVoice::Rvc { .. } => bail!("this voice cannot read text"),
+            PresetVoice::Cloud(ref voice) => params.cloud = Some(Arc::new(voice.clone())),
             PresetVoice::Utau { pitch, expression } => {
                 params.voicebank = Some(Arc::new(crate::utau::UtauSettings {
                     folder: self.folder(&preset.id).join(VOICEBANK_DIR),
@@ -545,6 +553,7 @@ impl PresetStore {
         let model = match preset.voice {
             PresetVoice::Cloned => preset.engine.model(&models_dir()),
             PresetVoice::Utau { .. } => VoiceModel::Utau,
+            PresetVoice::Cloud(_) => VoiceModel::Cloud,
             _ => VoiceModel::Supertonic,
         };
         Ok(VoiceSelection { model, params })
@@ -643,6 +652,12 @@ fn read_export(source: &Path) -> Result<Export> {
             Some(bytes)
         }
         PresetVoice::Builtin { .. } => None,
+        PresetVoice::Cloud(ref voice) => {
+            if voice.voice.trim().is_empty() || voice.voice.len() > 200 {
+                bail!("the voice file names no online voice");
+            }
+            None
+        }
         PresetVoice::Rvc {
             ref mut pitch,
             ref mut expression,
@@ -819,6 +834,39 @@ mod tests {
         archive.write_all(&std::fs::read(&source).unwrap()).unwrap();
         archive.finish().unwrap();
         assert!(store.create("Zipped", voice(&zip), 1.0, None).is_ok());
+        let _ = std::fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn online_voices_are_kept_and_shared() {
+        let store = temp_store("cloud");
+        let voice = crate::cloud::CloudVoice {
+            provider: crate::cloud::Provider::Polly,
+            voice: "Joanna".into(),
+            language: "en-US".into(),
+            model: Some("neural".into()),
+        };
+        let preset = store
+            .create("Joanna", NewVoice::Cloud(voice.clone()), 1.1, None)
+            .unwrap();
+        let text = std::fs::read_to_string(store.folder(&preset.id).join(PRESET_FILE)).unwrap();
+        assert!(
+            text.contains("kind = \"cloud\"") && text.contains("provider = \"polly\""),
+            "{text}"
+        );
+        assert_eq!(
+            store.load(&preset.id).unwrap().voice,
+            PresetVoice::Cloud(voice.clone())
+        );
+        let selection = store.selection(&preset).unwrap();
+        assert_eq!(selection.model, VoiceModel::Cloud);
+        assert_eq!(selection.params.cloud.as_deref(), Some(&voice));
+        assert_eq!(selection.params.speed, 1.1);
+
+        let file = store.dir.join("joanna.voicepreset");
+        store.export(&preset, &file).unwrap();
+        let imported = store.import(&file).unwrap();
+        assert_eq!(imported.voice, preset.voice);
         let _ = std::fs::remove_dir_all(&store.dir);
     }
 

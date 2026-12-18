@@ -112,6 +112,35 @@ Choose **New Voice → UTAU Voicebank**, then the voicebank's folder or the
 - Check each voicebank's terms: many allow only personal, noncommercial use.
   The voicebank is copied into the voice, and exported voices include it.
 
+### Online voices
+
+Voices of online services speak instead of a model on your computer, with
+your own account: **ElevenLabs**, **Microsoft Azure** AI Speech, **Amazon
+Polly**, **Google Cloud** Text-to-Speech and **Uberduck** need a key, and
+**TikTok** needs none. What you say and type is sent to the service, which may
+charge for it.
+
+Choose **New Voice → Online Voice**, pick the service, fill in its key and
+press **Find Voices**. A key that works is kept in the system keyring (GNOME
+Keyring or KWallet), never in the settings or in exported voices; edit the
+voice to change or remove it.
+
+- **Azure**: the key and region (such as `eastus`) of a Speech resource.
+- **Polly**: the access key of an IAM user allowed to use Polly, and a region.
+  The best engine a voice has is used: generative, then neural, then standard.
+- **Google Cloud**: an API key allowed to use the Text-to-Speech API.
+- **ElevenLabs**: the voices in your library, made with Flash v2.5 by default
+  (the quickest); Turbo v2.5 and Multilingual v2 can be chosen. The sound is
+  played as it arrives.
+- **Uberduck**: its API needs a paid plan.
+- **TikTok** has no API: its voices come through
+  [Weilbyte's relay](https://github.com/Weilbyte/tiktok-tts), run by someone
+  else, which can stop working at any time. You can give the address of a
+  relay of your own.
+
+Speech recognition still runs on your computer, so the speech models are
+needed too.
+
 ## Trying it
 
 1. Start the app. The Microphone meter should move when you talk.
@@ -333,6 +362,7 @@ redistributing a model with the app.
 | Kyutai Pocket TTS | Alternative cloning, and the default voice’s sample | Weights CC-BY-4.0 |
 | Supertonic 3 | Built-in voices | Weights OpenRAIL-M |
 | UTAU voicebanks you add | UTAU voices | Each voicebank’s own terms |
+| Online voices | Optional: speaking through a service | Each service’s own terms |
 
 ## Translations
 

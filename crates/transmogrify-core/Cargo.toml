@@ -27,3 +27,5 @@ tar = "0.4"
 toml = "0.8"
 ureq = { version = "2", features = ["native-certs"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
+base64 = "0.22"

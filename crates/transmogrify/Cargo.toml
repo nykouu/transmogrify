@@ -24,7 +24,8 @@ license-file = ["../../COPYING", "0"]
 extended-description = """\
 Transmogrify listens to your microphone and publishes a virtual one that \
 other apps can use, with your own voice cleaned up by filters and plugins, or \
-another voice speaking your words. Everything runs on your own computer."""
+another voice speaking your words. Everything runs on your own computer, \
+unless you choose an online voice."""
 section = "sound"
 priority = "optional"
 # (lilv is loaded while running, for LV2 plugins)

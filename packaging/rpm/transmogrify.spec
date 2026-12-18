@@ -43,7 +43,8 @@ Requires:       liblilv-0.so.0()(64bit)
 %description
 Transmogrify listens to your microphone and publishes a virtual one that other
 apps can use, with your own voice cleaned up by filters and plugins, or another
-voice speaking your words. Everything runs on your own computer.
+voice speaking your words. Everything runs on your own computer, unless you
+choose an online voice.
 
 %prep
 %autosetup -n %{name}-%{version} -a 1

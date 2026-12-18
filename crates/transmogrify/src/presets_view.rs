@@ -150,6 +150,7 @@ pub fn rebuild(state: &State) {
             PresetVoice::Rvc { .. } => tr("RVC"),
             // Translators: a kind of voice; UTAU is a name.
             PresetVoice::Utau { .. } => tr("UTAU"),
+            PresetVoice::Cloud(ref voice) => voice.provider.name().to_string(),
         };
         let is_active = active.is_preset(&preset.id);
         let voice = ActiveVoice::Preset(preset.id.clone());
@@ -376,6 +377,26 @@ fn edit(state: &Rc<State>, id: &str) {
         }
         _ => None,
     };
+    if let PresetVoice::Cloud(ref voice) = preset.voice {
+        let provider = voice.provider;
+        let row = adw::ActionRow::builder()
+            .title(tr("Account"))
+            // Translators: {} is the name of a service, such as ElevenLabs.
+            .subtitle(tr("The key for {}").replace("{}", provider.name()))
+            .activatable(true)
+            .build();
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        row.connect_activated({
+            let state = state.clone();
+            move |_| {
+                let again = state.clone();
+                crate::online_voice::edit_key(&state, provider, move || {
+                    crate::window::reapply_voice(&again);
+                });
+            }
+        });
+        list.append(&row);
+    }
     // Only worth asking where there is a choice.
     let engine = (preset.voice == PresetVoice::Cloned
         && voice_installed(&models_dir(), VoiceModel::Qwen))
@@ -552,6 +573,8 @@ pub fn confirm_import(state: &Rc<State>, path: &std::path::Path) {
     let body = match preset.voice {
         PresetVoice::Cloned | PresetVoice::Rvc { .. } => tr("This voice imitates a recording of a person. Only add voices you have permission to use"),
         PresetVoice::Builtin { .. } => tr("This voice uses one of the built-in speakers"),
+        // Translators: {} is the name of a service, such as ElevenLabs.
+        PresetVoice::Cloud(ref voice) => tr("This voice speaks through {}, with your own key. What you say is sent there").replace("{}", voice.provider.name()),
         PresetVoice::Utau { .. } => tr("This voice sings with a UTAU voicebank. Check that its terms allow how you will use it"),
     };
     let dialog = adw::AlertDialog::builder()

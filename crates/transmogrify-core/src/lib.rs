@@ -4,6 +4,7 @@
 
 pub mod audio;
 pub mod chain;
+pub mod cloud;
 pub mod denoise;
 pub mod filters;
 pub mod live;

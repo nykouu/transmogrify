@@ -48,6 +48,9 @@ pub enum PipelineEvent {
     VoiceReady,
     /// The selected voice could not be loaded or used.
     VoiceFailed(String),
+    /// A phrase or preview could not be spoken (an online voice may be
+    /// unreachable); the voice stays.
+    SpeakFailed(String),
     /// The graphics card cannot speak; the processor does from now on.
     GraphicsFailed(String),
     /// The phrase in progress changed. Empty while words are still being
@@ -584,7 +587,7 @@ impl Speaker {
                     });
                     let event = match result {
                         Ok(_) => PipelineEvent::Preview(all),
-                        Err(err) => PipelineEvent::VoiceFailed(format!("{err:#}")),
+                        Err(err) => PipelineEvent::SpeakFailed(format!("{err:#}")),
                     };
                     let _ = self.events.send(event);
                 }
@@ -646,7 +649,14 @@ impl Speaker {
             match result {
                 Ok(true) => {}
                 Ok(false) => return,
-                Err(err) => log::warn!("could not speak “{line}”: {err:#}"),
+                Err(err) => {
+                    log::warn!("could not speak “{line}”: {err:#}");
+                    let _ = self
+                        .events
+                        .send(PipelineEvent::SpeakFailed(format!("{err:#}")));
+                    // The rest would most likely fail the same way.
+                    break;
+                }
             }
         }
         // All of it may have been made before the pause was over.

@@ -9,6 +9,7 @@ mod control;
 mod downloads;
 mod i18n;
 mod new_voice;
+mod online_voice;
 mod phrases;
 mod pictures;
 mod preferences;

@@ -13,11 +13,13 @@
     <p>
       Transmogrify listens to your microphone and publishes a virtual one that
       other apps can use, with your own voice cleaned up or another voice
-      speaking your words. Everything runs on your own computer.
+      speaking your words. Everything runs on your own computer, unless you
+      choose an online voice.
     </p>
     <ul>
       <li>Make a voice from a short recording, or use one of the built-in voices</li>
       <li>Type text and have it spoken</li>
+      <li>Use voices of ElevenLabs, Microsoft Azure, Amazon Polly, Google Cloud, Uberduck or TikTok with your own key</li>
       <li>Clean up your microphone with noise suppression, a gate, a compressor and more</li>
       <li>Add your own CLAP, LV2 and VST plugins</li>
       <li>Play sounds and looping music under your voice</li>

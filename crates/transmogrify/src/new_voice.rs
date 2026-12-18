@@ -28,9 +28,9 @@ const MAX_RECORDING: Duration = Duration::from_secs(30);
 
 /// What the user has put together so far.
 #[derive(Default)]
-struct Draft {
+pub(crate) struct Draft {
     sample: RefCell<Option<wav::Audio>>,
-    picture: RefCell<Option<PathBuf>>,
+    pub(crate) picture: RefCell<Option<PathBuf>>,
     recording_since: Cell<Option<Instant>>,
 }
 
@@ -133,6 +133,12 @@ pub fn present(state: &Rc<State>) {
             "win.download-rvc",
         ));
     }
+    methods.append(&method_row(
+        tr("Online Voice"),
+        tr("ElevenLabs, Azure, Polly, Google, Uberduck or TikTok. Needs your own key"),
+        "network-workgroup-symbolic",
+        "online",
+    ));
     let utau_title = tr("UTAU Voicebank");
     if stt_installed(&root) && voice_installed(&root, VoiceModel::Utau) {
         methods.append(&method_row(
@@ -443,6 +449,7 @@ pub fn present(state: &Rc<State>) {
     let rvc_page = rvc_page(state, &dialog, &draft);
     nav.add(&rvc_page);
     nav.add(&utau_page(state, &dialog, &draft));
+    nav.add(&crate::online_voice::page(state, &dialog, &draft));
 
     dialog.present(Some(&state.widgets.window));
 }
@@ -847,7 +854,7 @@ fn file_row(
 }
 
 /// A navigation page with a header bar; `action` goes at the end of it.
-fn page(
+pub(crate) fn page(
     title: &str,
     tag: &str,
     content: &impl IsA<gtk::Widget>,
@@ -867,7 +874,7 @@ fn page(
         .build()
 }
 
-fn column(children: &[&gtk::Widget]) -> gtk::Box {
+pub(crate) fn column(children: &[&gtk::Widget]) -> gtk::Box {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(18)
@@ -882,7 +889,7 @@ fn column(children: &[&gtk::Widget]) -> gtk::Box {
     column
 }
 
-fn boxed_list(rows: &[&gtk::Widget]) -> gtk::ListBox {
+pub(crate) fn boxed_list(rows: &[&gtk::Widget]) -> gtk::ListBox {
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
@@ -893,7 +900,7 @@ fn boxed_list(rows: &[&gtk::Widget]) -> gtk::ListBox {
     list
 }
 
-fn preview_button() -> gtk::Button {
+pub(crate) fn preview_button() -> gtk::Button {
     gtk::Button::builder()
         .label(tr("Preview"))
         .halign(gtk::Align::Center)
@@ -901,7 +908,7 @@ fn preview_button() -> gtk::Button {
         .build()
 }
 
-fn create_button() -> gtk::Button {
+pub(crate) fn create_button() -> gtk::Button {
     gtk::Button::builder()
         .label(tr("Create"))
         .css_classes(["suggested-action"])
@@ -909,7 +916,7 @@ fn create_button() -> gtk::Button {
 }
 
 /// A row for choosing the preset's picture.
-fn picture_row(state: &Rc<State>, draft: &Rc<Draft>) -> adw::ActionRow {
+pub(crate) fn picture_row(state: &Rc<State>, draft: &Rc<Draft>) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
         .title(tr("Picture"))
         .subtitle(tr("Optional"))
@@ -990,7 +997,7 @@ fn builtin_selection(speaker: i32) -> VoiceSelection {
 }
 
 /// Speaks a test line on the user's speakers only.
-fn play_preview(state: &State, selection: VoiceSelection) {
+pub(crate) fn play_preview(state: &State, selection: VoiceSelection) {
     let text = tr("This is how your new voice sounds.");
     state.toast(&if preview(state, &text, selection) {
         tr("Preparing the preview…")
@@ -999,7 +1006,13 @@ fn play_preview(state: &State, selection: VoiceSelection) {
     });
 }
 
-fn save(state: &Rc<State>, dialog: &adw::Dialog, draft: &Draft, name: &str, voice: NewVoice) {
+pub(crate) fn save(
+    state: &Rc<State>,
+    dialog: &adw::Dialog,
+    draft: &Draft,
+    name: &str,
+    voice: NewVoice,
+) {
     let picture = draft.picture.borrow();
     match state.store.create(name, voice, 1.0, picture.as_deref()) {
         Ok(preset) => {
