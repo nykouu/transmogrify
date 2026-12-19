@@ -6,6 +6,7 @@
 //! is counted in frames of 10 ms.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use ort::ep::ArbitrarilyConfigurableExecutionProvider as _;
@@ -284,8 +285,9 @@ fn run(
 
 /// The networks that all voices share.
 pub struct Listener {
-    /// HuBERT for a version of RVC.
-    hubert: Option<(u32, Session)>,
+    /// HuBERT for each version of RVC that has been used, so that switching
+    /// between versions does not load it again.
+    hubert: Vec<(u32, Session)>,
     rmvpe: Session,
     mel: Mel,
 }
@@ -296,22 +298,22 @@ impl Listener {
         let root = file.root().clone();
         let model = graph::fill(graph::RMVPE, &mut file, &root)?;
         Ok(Self {
-            hubert: None,
+            hubert: Vec::new(),
             rmvpe: runtime.session(&model, &[("read", HEARD)])?,
             mel: Mel::new(),
         })
     }
 
     fn prepare(&mut self, runtime: &Runtime, models: &Path, version: u32) -> Result<()> {
-        if self.hubert.as_ref().is_some_and(|(v, _)| *v == version) {
+        if self.hubert.iter().any(|(v, _)| *v == version) {
             return Ok(());
         }
-        self.hubert = None;
         let mut file = Checkpoint::open(&models.join(HUBERT))?;
         let root = file.root().clone();
         let model = graph::fill(graph::hubert(version), &mut file, &root)?;
         let sizes = [("samples", READ * FRAME), ("read", READ / 2 - 1)];
-        self.hubert = Some((version, runtime.session(&model, &sizes)?));
+        self.hubert
+            .push((version, runtime.session(&model, &sizes)?));
         Ok(())
     }
 
@@ -327,12 +329,56 @@ impl Listener {
             .collect())
     }
 
-    /// What is said, for every second frame.
-    fn words(&mut self, audio: &[f32]) -> Result<Vec<f32>> {
-        let (_, hubert) = self.hubert.as_mut().context("no voice is loaded")?;
+    /// What is said, for every second frame, as a version of RVC hears it.
+    fn words(&mut self, version: u32, audio: &[f32]) -> Result<Vec<f32>> {
+        let (_, hubert) = self
+            .hubert
+            .iter_mut()
+            .find(|(v, _)| *v == version)
+            .context("no voice is loaded")?;
         run(
             hubert,
             vec![input("audio", [1, audio.len(), 0], audio.to_vec())?],
+        )
+    }
+}
+
+/// A voice file, read and turned into a network, before it is made ready
+/// for pieces of a size.
+pub struct VoiceModel {
+    shape: &'static Shape,
+    pitched: bool,
+    model: Vec<u8>,
+    index: Option<Arc<Index>>,
+}
+
+impl VoiceModel {
+    pub fn read(path: &Path, index: Option<&Path>) -> Result<Self> {
+        let mut file = VoiceFile::open(path)?;
+        let shape = file.shape;
+        let model = file.fill()?;
+        let pitched = file.pitched;
+        drop(file);
+        let index = index.map(Index::open).transpose()?;
+        if index.as_ref().is_some_and(|i| i.size() != shape.features()) {
+            bail!("the index belongs to another kind of voice");
+        }
+        Ok(Self {
+            shape,
+            pitched,
+            model,
+            index: index.map(Arc::new),
+        })
+    }
+
+    /// Which kind of voice it is: voices of one kind take as long to change
+    /// a piece.
+    pub fn kind(&self) -> (u32, u32, usize, bool) {
+        (
+            self.shape.version,
+            self.shape.rate,
+            self.shape.hop(),
+            self.pitched,
         )
     }
 }
@@ -342,7 +388,7 @@ pub struct Voice {
     session: Session,
     shape: &'static Shape,
     pitched: bool,
-    index: Option<Index>,
+    index: Option<Arc<Index>>,
     block: usize,
 }
 
@@ -356,15 +402,24 @@ impl Voice {
         index: Option<&Path>,
         block: usize,
     ) -> Result<Self> {
-        let mut file = VoiceFile::open(path)?;
-        let shape = file.shape;
-        let model = file.fill()?;
-        let pitched = file.pitched;
-        drop(file);
-        let index = index.map(Index::open).transpose()?;
-        if index.as_ref().is_some_and(|i| i.size() != shape.features()) {
-            bail!("the index belongs to another kind of voice");
-        }
+        Self::build(
+            runtime,
+            listener,
+            models,
+            &VoiceModel::read(path, index)?,
+            block,
+        )
+    }
+
+    /// A voice read before, ready for pieces of `block` frames.
+    pub fn build(
+        runtime: &Runtime,
+        listener: &mut Listener,
+        models: &Path,
+        read: &VoiceModel,
+        block: usize,
+    ) -> Result<Self> {
+        let shape = read.shape;
         listener.prepare(runtime, models, shape.version)?;
         let made = LEAD + FADE + SEARCH + block;
         let sizes = [
@@ -374,10 +429,10 @@ impl Voice {
             ("samples", made * shape.hop()),
         ];
         Ok(Self {
-            session: runtime.session(&model, &sizes)?,
+            session: runtime.session(&read.model, &sizes)?,
             shape,
-            pitched,
-            index,
+            pitched: read.pitched,
+            index: read.index.clone(),
             block,
         })
     }
@@ -535,7 +590,7 @@ impl Stream {
         if voice.pitched {
             self.hear(listener, voice, manner)?;
         }
-        let words = listener.words(&self.audio)?;
+        let words = listener.words(voice.shape.version, &self.audio)?;
         let width = voice.shape.features();
         let last = words.len() / width - 1;
         let mut feats = Vec::with_capacity(READ * width);
@@ -737,7 +792,7 @@ mod tests {
             .pitch(&stream.audio[(READ - HEARD + 1) * FRAME..])
             .unwrap();
         println!("pitch {pitch:?}");
-        let words = listener.words(&stream.audio).unwrap();
+        let words = listener.words(voice.shape.version, &stream.audio).unwrap();
         println!("words {} {:?}", words.len(), &words[60 * 768..60 * 768 + 4]);
     }
 

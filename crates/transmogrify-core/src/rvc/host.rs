@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 
+use super::engine::VoiceModel;
 use super::{library, Device, Listener, Manner, Runtime, Stream, Voice, FRAME};
 use crate::pipes::{get_number, get_sound, get_text, put_number, put_sound, put_text, take_stdout};
 
@@ -24,6 +25,18 @@ const BLOCKS: [usize; 3] = [8, 16, 32];
 /// Part of a piece's length that changing it may take; the rest is for the
 /// game.
 const BUSY: f32 = 0.75;
+/// Voices kept ready besides the one in use, so that switching back to one
+/// is quick.
+const KEPT: usize = 3;
+/// Pieces changed to find out how long they take, of which the first ones
+/// only warm the graphics card up; and how many warm up a voice whose piece
+/// length is already known from a voice of its kind.
+const REHEARSAL: usize = 14;
+const WARM_UP: usize = 5;
+const KNOWN_WARM_UP: usize = 3;
+const KNOWN_REHEARSAL: usize = 6;
+/// The piece lengths found, kept in the models folder for the next time.
+const PIECES_FILE: &str = "rvc-pieces.txt";
 
 #[derive(Debug, PartialEq)]
 enum Request {
@@ -154,18 +167,123 @@ pub(super) fn device() -> Device {
     }
 }
 
+/// Which voice files a voice was made from, as they were then.
+#[derive(Debug, Clone, PartialEq)]
+struct Made {
+    path: String,
+    index: String,
+    stamps: [Option<(std::time::SystemTime, u64)>; 2],
+}
+
+impl Made {
+    fn of(path: &str, index: &str) -> Self {
+        let stamp = |file: &str| {
+            let meta = std::fs::metadata(file).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        };
+        Self {
+            path: path.to_string(),
+            index: index.to_string(),
+            stamps: [
+                stamp(path),
+                (!index.is_empty()).then(|| stamp(index)).flatten(),
+            ],
+        }
+    }
+}
+
+/// A kind of voice, as [`VoiceModel::kind`] has it.
+type Kind = (u32, u32, usize, bool);
+
+/// Reads the piece lengths found before: a line for each kind of voice.
+fn read_blocks(root: &Path) -> Vec<(Kind, usize)> {
+    let text = std::fs::read_to_string(root.join(PIECES_FILE)).unwrap_or_default();
+    text.lines()
+        .filter_map(|line| {
+            let mut numbers = line.split_whitespace().map(str::parse::<usize>);
+            let mut next = || numbers.next()?.ok();
+            let kind = (
+                u32::try_from(next()?).ok()?,
+                u32::try_from(next()?).ok()?,
+                next()?,
+                next()? == 1,
+            );
+            let block = next()?;
+            BLOCKS.contains(&block).then_some((kind, block))
+        })
+        .collect()
+}
+
+fn write_blocks(root: &Path, blocks: &[(Kind, usize)]) {
+    let text: String = blocks
+        .iter()
+        .map(|((version, rate, hop, pitched), block)| {
+            format!("{version} {rate} {hop} {} {block}\n", u8::from(*pitched))
+        })
+        .collect();
+    if let Err(err) = std::fs::write(root.join(PIECES_FILE), text) {
+        log::warn!("cannot keep the piece lengths: {err}");
+    }
+}
+
 struct Host {
     root: PathBuf,
     runtime: Option<Runtime>,
     listener: Option<Listener>,
-    voice: Option<(Voice, Stream)>,
+    voice: Option<(Made, Voice, Stream)>,
+    /// Voices used before, most recent first.
+    kept: Vec<(Made, Voice)>,
+    /// The piece length found for each kind of voice.
+    blocks: Vec<(Kind, usize)>,
     manner: Manner,
 }
 
 impl Host {
-    /// Loads a voice and finds the shortest pieces it can keep up with.
+    fn new(root: PathBuf) -> Self {
+        // Only the graphics card's lengths are worth keeping.
+        let blocks = if device() == Device::Graphics {
+            read_blocks(&root)
+        } else {
+            Vec::new()
+        };
+        Self {
+            root,
+            runtime: None,
+            listener: None,
+            voice: None,
+            kept: Vec::new(),
+            blocks,
+            manner: Manner {
+                pitch: 0.0,
+                expression: 1.0,
+            },
+        }
+    }
+
+    /// Switches to a voice: one kept from before, or one loaded now with
+    /// the shortest pieces it can keep up with.
     fn load(&mut self, path: &str, index: &str) -> Result<Reply> {
-        self.voice = None;
+        let made = Made::of(path, index);
+        if let Some((current, voice, _)) = self.voice.take() {
+            if current == made {
+                let stream = Stream::new(&voice);
+                let reply = ready(&voice);
+                self.voice = Some((current, voice, stream));
+                return Ok(reply);
+            }
+            self.kept.insert(0, (current, voice));
+        }
+        if let Some(at) = self.kept.iter().position(|(m, _)| *m == made) {
+            let (made, voice) = self.kept.remove(at);
+            log::info!("the voice was kept ready");
+            let reply = ready(&voice);
+            let stream = Stream::new(&voice);
+            self.voice = Some((made, voice, stream));
+            return Ok(reply);
+        }
+        // Room for the new one.
+        self.kept.truncate(KEPT.saturating_sub(1));
+
         if self.runtime.is_none() {
             self.runtime = Some(Runtime::load(&library(&self.root), device())?);
         }
@@ -174,22 +292,51 @@ impl Host {
             self.listener = Some(Listener::load(runtime, &self.root)?);
         }
         let listener = self.listener.as_mut().context("no listener")?;
-        let index = (!index.is_empty()).then(|| Path::new(index));
+        let index_path = (!index.is_empty()).then(|| Path::new(index));
+        let model = VoiceModel::read(Path::new(path), index_path)?;
+
+        // A voice of a kind used before needs pieces of the same length, as
+        // long as the graphics card still keeps up with them.
+        let kind = model.kind();
+        let known = self
+            .blocks
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, block)| *block);
+        if let Some(block) = known {
+            let mut voice = Voice::build(runtime, listener, &self.root, &model, block)?;
+            let took = rehearse(
+                listener,
+                &mut voice,
+                self.manner,
+                KNOWN_REHEARSAL,
+                KNOWN_WARM_UP,
+            )?;
+            if took < block as f32 * 10.0 * BUSY || device() == Device::Processor {
+                log::info!("pieces of {} ms, as before, take {took:.0} ms", block * 10);
+                let reply = ready(&voice);
+                let stream = Stream::new(&voice);
+                self.voice = Some((made, voice, stream));
+                return Ok(reply);
+            }
+            self.blocks.retain(|(k, _)| *k != kind);
+        }
+
         let mut slowest = 0.0;
         for block in BLOCKS {
-            let mut voice =
-                Voice::load(runtime, listener, &self.root, Path::new(path), index, block)?;
-            let took = rehearse(listener, &mut voice, self.manner)?;
+            let mut voice = Voice::build(runtime, listener, &self.root, &model, block)?;
+            let took = rehearse(listener, &mut voice, self.manner, REHEARSAL, WARM_UP)?;
             let length = block as f32 * 10.0;
             log::info!("pieces of {length} ms take {took:.0} ms");
             let last = block == BLOCKS[BLOCKS.len() - 1];
             if took < length * BUSY || (last && device() == Device::Processor) {
-                let reply = Reply::Ready {
-                    rate: voice.rate(),
-                    block: block as u32,
-                };
+                self.blocks.push((kind, block));
+                if device() == Device::Graphics {
+                    write_blocks(&self.root, &self.blocks);
+                }
+                let reply = ready(&voice);
                 let stream = Stream::new(&voice);
-                self.voice = Some((voice, stream));
+                self.voice = Some((made, voice, stream));
                 return Ok(reply);
             }
             slowest = took;
@@ -205,13 +352,14 @@ impl Host {
                 Ok(None)
             }
             Request::Reset => {
-                if let Some((voice, stream)) = &mut self.voice {
+                if let Some((_, voice, stream)) = &mut self.voice {
                     *stream = Stream::new(voice);
                 }
                 Ok(None)
             }
             Request::Piece(samples) => {
-                let (Some(listener), Some((voice, stream))) = (&mut self.listener, &mut self.voice)
+                let (Some(listener), Some((_, voice, stream))) =
+                    (&mut self.listener, &mut self.voice)
                 else {
                     bail!("no voice is loaded");
                 };
@@ -222,13 +370,27 @@ impl Host {
     }
 }
 
-/// Changes something that resembles speech until the graphics card is ready
-/// for it, and returns how long a piece usually takes then, in milliseconds.
-fn rehearse(listener: &mut Listener, voice: &mut Voice, manner: Manner) -> Result<f32> {
+fn ready(voice: &Voice) -> Reply {
+    Reply::Ready {
+        rate: voice.rate(),
+        block: voice.block() as u32,
+    }
+}
+
+/// Changes `pieces` pieces of something that resembles speech, and returns
+/// how long a piece usually takes after the first `warm_up`, in milliseconds
+/// (0 if all of them warm up).
+fn rehearse(
+    listener: &mut Listener,
+    voice: &mut Voice,
+    manner: Manner,
+    pieces: usize,
+    warm_up: usize,
+) -> Result<f32> {
     let mut stream = Stream::new(voice);
     let length = voice.block() * FRAME;
     let mut times = Vec::new();
-    for piece in 0..14 {
+    for piece in 0..pieces {
         let samples: Vec<f32> = (0..length)
             .map(|n| {
                 let turns = (piece * length + n) as f32 * 130.0 / 16_000.0;
@@ -240,12 +402,12 @@ fn rehearse(listener: &mut Listener, voice: &mut Voice, manner: Manner) -> Resul
             .collect();
         let started = Instant::now();
         stream.change(listener, voice, manner, &samples)?;
-        if piece >= 5 {
+        if piece >= warm_up {
             times.push(started.elapsed().as_secs_f32() * 1000.0);
         }
     }
     times.sort_by(f32::total_cmp);
-    Ok(times[times.len() / 2])
+    Ok(times.get(times.len() / 2).copied().unwrap_or(0.0))
 }
 
 fn host(root: &Path) -> Result<()> {
@@ -262,16 +424,7 @@ fn host(root: &Path) -> Result<()> {
         // The app is gone, even if a voice is still being loaded.
         std::process::exit(0);
     });
-    let mut host = Host {
-        root: root.to_path_buf(),
-        runtime: None,
-        listener: None,
-        voice: None,
-        manner: Manner {
-            pitch: 0.0,
-            expression: 1.0,
-        },
-    };
+    let mut host = Host::new(root.to_path_buf());
     for request in requests {
         match host.answer(request) {
             Ok(Some(reply)) => reply.write(&mut out)?,
@@ -441,5 +594,47 @@ mod tests {
             assert_eq!(&Reply::read(&mut input).unwrap(), reply);
         }
         assert!(Request::read(&mut input).is_err());
+    }
+}
+
+#[cfg(test)]
+mod blocks {
+    use super::*;
+
+    #[test]
+    fn piece_lengths_are_kept() {
+        let dir = std::env::temp_dir().join(format!("rvc-pieces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocks = vec![((2, 40_000, 400, true), 16), ((1, 48_000, 480, false), 8)];
+        write_blocks(&dir, &blocks);
+        assert_eq!(read_blocks(&dir), blocks);
+        std::fs::write(dir.join(PIECES_FILE), "2 40000 400 1 12\nnonsense\n1 2 3\n").unwrap();
+        assert!(read_blocks(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod switching {
+    use super::*;
+
+    /// Loads `RVC_VOICES` (separated by `:`) in turn, twice, with the
+    /// networks in `RVC_MODELS`, and says how long each switch took.
+    #[test]
+    #[ignore]
+    fn switching_is_quick() {
+        let mut host = Host::new(PathBuf::from(std::env::var("RVC_MODELS").unwrap()));
+        let voices = std::env::var("RVC_VOICES").unwrap();
+        for round in 0..2 {
+            for voice in voices.split(':') {
+                let started = Instant::now();
+                let reply = host.load(voice, "").unwrap();
+                let took = started.elapsed();
+                println!("round {round}: {voice} in {took:?}: {reply:?}");
+                if round == 1 {
+                    assert!(took < Duration::from_millis(500), "{took:?}");
+                }
+            }
+        }
     }
 }
