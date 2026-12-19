@@ -56,6 +56,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-18">
+      <description>
+        <p>RVC voices that change your voice as you speak; singing with UTAU and DiffSinger voicebanks; online voices (ElevenLabs, Azure, Polly, Google, Uberduck, TikTok); classic voices (SharpVox, Whackintalk, TI LPC); push to talk and OSCQuery for VRChat; notifications, recent voices and monitoring in the tray</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-17">
       <description>
         <p>More natural voices with less delay on a graphics card (Qwen3-TTS), quick phrases, global shortcuts, and commands to control the app</p>
