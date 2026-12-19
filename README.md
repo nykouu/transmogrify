@@ -94,8 +94,11 @@ has one.
   - **Follow My Volume** makes the voice louder and quieter as you are,
     syllable by syllable, while it keeps its own usual loudness.
 - Switching back to one of the last three RVC voices you used is immediate.
-- While an RVC voice is active, speech recognition is not loaded, so there is no
-  transcript, and typed text and quick phrases cannot be spoken.
+- While an RVC voice is active, speech recognition is not used, so there is no
+  transcript, and typed text and quick phrases cannot be spoken. Speech
+  recognition and the last voice that speaks words are loaded the first time
+  you use one, and then stay, so switching between an RVC voice and any
+  other kind is quick too; the RVC voice stays loaded the same way.
 
 Voices made with RVC v1 and v2, and with Applio (its HiFi-GAN vocoder), work.
 Nothing in a voice file is ever run. `scripts/spike-rvc.py` compares settings

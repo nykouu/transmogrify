@@ -211,11 +211,24 @@ pub fn reapply_voice(state: &State) {
     }
 }
 
-/// Switches a running pipeline to the active voice, if it is of that kind.
+/// Switches a running pipeline to the active voice. Returns false if what
+/// that voice needs is not installed, so the pipeline should start again to
+/// say what is missing.
 fn set_voice(state: &State, pipeline: &Pipeline) -> bool {
     let voice = state.live_voice();
     if voice.is_some() != pipeline.is_live() {
-        return false;
+        let root = models_dir();
+        let ready = match &voice {
+            Some(LiveVoice::Rvc { .. }) => rvc::installed(&root),
+            Some(LiveVoice::Chip { .. }) => true,
+            None => stt_installed(&root),
+        };
+        if !ready {
+            return false;
+        }
+        if let Some(engine) = state.engine.borrow().as_ref() {
+            engine.set_live(voice.is_some());
+        }
     }
     match voice {
         Some(voice) => pipeline.set_live_voice(voice),
@@ -1118,12 +1131,11 @@ pub fn preview(state: &State, text: &str, selection: VoiceSelection) -> bool {
         }
     }
     match state.pipeline.borrow().as_ref() {
-        // A live voice has nothing that reads text.
-        Some(pipeline) if !pipeline.is_live() => {
+        Some(pipeline) => {
             pipeline.preview(text, selection);
             true
         }
-        _ => false,
+        None => false,
     }
 }
 

@@ -9,6 +9,9 @@
 //!             [speak thread: voice backend, resampling] ──▶ voice queue
 //! ```
 //!
+//! A voice that changes speech directly has a worker of its own instead
+//! ([`crate::live`]); see [`Pipeline`].
+//!
 //! A phrase is spoken once the speaker pauses, so recognition and the voice
 //! both get whole sentences to work with. Long answers are synthesized
 //! sentence by sentence, so the first one starts without waiting for the
@@ -17,7 +20,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -132,21 +135,110 @@ impl Drop for Guess {
     }
 }
 
+/// The microphone and virtual-microphone queues, handed between the
+/// workers as the kind of voice changes: each takes the ends it needs while
+/// its kind is in use, and puts them back when it is not.
+#[derive(Default)]
+pub(crate) struct Ends {
+    mic: Mutex<Option<rtrb::Consumer<f32>>>,
+    voice: Mutex<Option<rtrb::Producer<f32>>>,
+}
+
+impl Ends {
+    fn new(io: PipelineIo) -> Self {
+        Self {
+            mic: Mutex::new(Some(io.mic)),
+            voice: Mutex::new(Some(io.voice)),
+        }
+    }
+
+    pub(crate) fn take_mic(&self) -> Option<rtrb::Consumer<f32>> {
+        self.mic.lock().ok()?.take()
+    }
+
+    pub(crate) fn put_mic(&self, mic: rtrb::Consumer<f32>) {
+        if let Ok(mut slot) = self.mic.lock() {
+            *slot = Some(mic);
+        }
+    }
+
+    pub(crate) fn take_voice(&self) -> Option<rtrb::Producer<f32>> {
+        self.voice.lock().ok()?.take()
+    }
+
+    pub(crate) fn put_voice(&self, voice: rtrb::Producer<f32>) {
+        if let Ok(mut slot) = self.voice.lock() {
+            *slot = Some(voice);
+        }
+    }
+
+    /// Both, once every worker has given them back.
+    fn into_io(self) -> Option<PipelineIo> {
+        Some(PipelineIo {
+            mic: self.mic.into_inner().ok()??,
+            voice: self.voice.into_inner().ok()??,
+        })
+    }
+}
+
+/// Workers started when their kind of voice is first used.
+#[derive(Default)]
+struct Workers {
+    listen: Option<JoinHandle<()>>,
+    speak: Option<JoinHandle<()>>,
+    /// For a voice that changes speech directly.
+    live: Option<(JoinHandle<()>, mpsc::Sender<LiveVoice>)>,
+    /// For the speaker, until it starts.
+    jobs: Option<mpsc::Receiver<Job>>,
+}
+
 /// Handle to the running pipeline. Dropping it stops the workers.
+///
+/// Both kinds of voice can be loaded at once: speech recognition with a
+/// voice that speaks words, and a voice that changes speech directly
+/// ([`crate::live`]). Only one is in use; switching between them keeps the
+/// other loaded, so switching back is quick.
 pub struct Pipeline {
+    models_root: PathBuf,
     stop: Arc<AtomicBool>,
     speaking: Arc<AtomicBool>,
+    /// Whether the voice in use changes speech directly.
+    live: Arc<AtomicBool>,
     pause_ms: Arc<AtomicU32>,
-    /// The workers give their queue ends back when they stop.
-    listen: Option<JoinHandle<rtrb::Consumer<f32>>>,
-    speak: Option<JoinHandle<rtrb::Producer<f32>>>,
-    /// Instead of the two, for a voice that changes speech directly.
-    live: Option<(JoinHandle<PipelineIo>, mpsc::Sender<LiveVoice>)>,
+    ends: Arc<Ends>,
+    recognizer: Arc<SharedTranscriber>,
+    workers: Mutex<Workers>,
     events: mpsc::Receiver<PipelineEvent>,
+    events_tx: mpsc::Sender<PipelineEvent>,
     jobs: mpsc::Sender<Job>,
 }
 
 impl Pipeline {
+    fn new(io: PipelineIo, models_root: &Path, live: bool) -> Self {
+        let (events_tx, events) = mpsc::channel();
+        let (jobs, jobs_rx) = mpsc::channel::<Job>();
+        Self {
+            models_root: models_root.to_path_buf(),
+            stop: Arc::default(),
+            speaking: Arc::default(),
+            live: Arc::new(AtomicBool::new(live)),
+            pause_ms: Arc::new(AtomicU32::new((DEFAULT_PAUSE_SECS * 1000.0) as u32)),
+            ends: Arc::new(Ends::new(io)),
+            recognizer: Arc::new(SharedTranscriber {
+                models_root: models_root.to_path_buf(),
+                threads: worker_threads(),
+                loaded: OnceLock::new(),
+            }),
+            workers: Mutex::new(Workers {
+                jobs: Some(jobs_rx),
+                ..Workers::default()
+            }),
+            events,
+            events_tx,
+            jobs,
+        }
+    }
+
     /// Starts the workers with models from `models_root` (see
     /// [`crate::models::models_dir`]). Model loading happens on the worker
     /// threads, so this returns immediately; wait for
@@ -155,119 +247,151 @@ impl Pipeline {
         if !stt_installed(models_root) {
             bail!("speech models not found in {}", models_root.display());
         }
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let speaking = Arc::new(AtomicBool::new(false));
-        let pause_ms = Arc::new(AtomicU32::new((DEFAULT_PAUSE_SECS * 1000.0) as u32));
-        let recognizer = Arc::new(SharedTranscriber {
-            models_root: models_root.to_path_buf(),
-            threads: worker_threads(),
-            loaded: OnceLock::new(),
-        });
-        let (events_tx, events) = mpsc::channel();
-        let (jobs, jobs_rx) = mpsc::channel::<Job>();
-        let PipelineIo {
-            mut mic,
-            voice: voice_out,
-        } = io;
-
-        let listen = {
-            let stop = stop.clone();
-            let events = events_tx.clone();
-            let jobs = jobs.clone();
-            let recognizer = recognizer.clone();
-            let pause_ms = pause_ms.clone();
-            let speaking = speaking.clone();
-            let root = models_root.to_path_buf();
-            std::thread::Builder::new()
-                .name("transmogrify-listen".into())
-                .spawn(move || {
-                    let result = recognizer
-                        .get()
-                        .and_then(|transcriber| PhraseListener::load(&root, transcriber))
-                        .and_then(|stt| {
-                            listen_loop(stt, &mut mic, &stop, &speaking, &pause_ms, &events, &jobs)
-                        });
-                    if let Err(err) = result {
-                        let _ = events.send(PipelineEvent::Failed(format!("{err:#}")));
-                    }
-                    mic
-                })
-                .context("could not start the listening thread")?
-        };
-
-        let speak = {
-            let mut speaker = Speaker {
-                models_root: models_root.to_path_buf(),
-                threads: voice_threads(),
-                backends: HashMap::new(),
-                no_graphics: false,
-                recognizer,
-                references: Vec::new(),
-                selection: voice,
-                out: voice_out,
-                stop: stop.clone(),
-                speaking: speaking.clone(),
-                events: events_tx,
-            };
-            std::thread::Builder::new()
-                .name("transmogrify-speak".into())
-                .spawn(move || {
-                    speaker.run(jobs_rx);
-                    speaker.out
-                })
-                .context("could not start the speaking thread")?
-        };
-
-        Ok(Self {
-            stop,
-            speaking,
-            pause_ms,
-            listen: Some(listen),
-            speak: Some(speak),
-            live: None,
-            events,
-            jobs,
-        })
+        let pipeline = Self::new(io, models_root, false);
+        pipeline.start_words(voice)?;
+        Ok(pipeline)
     }
 
-    /// Starts with a voice that changes speech while it is spoken. Neither
-    /// speech recognition nor any other voice is loaded.
+    /// Starts with a voice that changes speech while it is spoken. Speech
+    /// recognition is not loaded until a voice needs it.
     pub fn start_live(io: PipelineIo, models_root: &Path, voice: LiveVoice) -> Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let speaking = Arc::new(AtomicBool::new(false));
-        let (events_tx, events) = mpsc::channel();
+        let pipeline = Self::new(io, models_root, true);
+        pipeline.start_live_voice(voice)?;
+        Ok(pipeline)
+    }
+
+    /// Starts listening and speaking, if they are not running yet, and
+    /// gives them `voice`.
+    fn start_words(&self, voice: VoiceSelection) -> Result<()> {
+        let mut workers = self.workers.lock().expect("the workers");
+        let speaker = self.start_speaker(&mut workers, voice.clone())?;
+        if workers.listen.is_none() {
+            workers.listen = Some(self.start_listener()?);
+        }
+        if !speaker {
+            let _ = self.jobs.send(Job::SetVoice(voice));
+        }
+        Ok(())
+    }
+
+    /// Starts the speaking worker with `voice` unless it runs already;
+    /// returns whether it was started.
+    fn start_speaker(&self, workers: &mut Workers, voice: VoiceSelection) -> Result<bool> {
+        let Some(jobs) = workers.jobs.take() else {
+            return Ok(false);
+        };
+        let mut speaker = Speaker {
+            models_root: self.models_root.clone(),
+            threads: voice_threads(),
+            backends: HashMap::new(),
+            no_graphics: false,
+            recognizer: self.recognizer.clone(),
+            references: Vec::new(),
+            selection: voice,
+            ends: self.ends.clone(),
+            out: None,
+            live: self.live.clone(),
+            stop: self.stop.clone(),
+            speaking: self.speaking.clone(),
+            events: self.events_tx.clone(),
+        };
+        let thread = std::thread::Builder::new()
+            .name("transmogrify-speak".into())
+            .spawn(move || {
+                speaker.run(jobs);
+                speaker.give_back();
+            })
+            .context("could not start the speaking thread")?;
+        workers.speak = Some(thread);
+        Ok(true)
+    }
+
+    fn start_listener(&self) -> Result<JoinHandle<()>> {
+        let stop = self.stop.clone();
+        let live = self.live.clone();
+        let events = self.events_tx.clone();
+        let jobs = self.jobs.clone();
+        let recognizer = self.recognizer.clone();
+        let pause_ms = self.pause_ms.clone();
+        let speaking = self.speaking.clone();
+        let ends = self.ends.clone();
+        let root = self.models_root.clone();
+        std::thread::Builder::new()
+            .name("transmogrify-listen".into())
+            .spawn(move || {
+                let result = recognizer
+                    .get()
+                    .and_then(|transcriber| PhraseListener::load(&root, transcriber))
+                    .and_then(|mut stt| {
+                        while !stop.load(Ordering::Relaxed) {
+                            if live.load(Ordering::Relaxed) {
+                                std::thread::sleep(Duration::from_millis(10));
+                                continue;
+                            }
+                            let Some(mut mic) = ends.take_mic() else {
+                                std::thread::sleep(Duration::from_millis(2));
+                                continue;
+                            };
+                            let result = listen_loop(
+                                &mut stt, &mut mic, &stop, &live, &speaking, &pause_ms, &events,
+                                &jobs,
+                            );
+                            ends.put_mic(mic);
+                            result?;
+                        }
+                        Ok(())
+                    });
+                if let Err(err) = result {
+                    let _ = events.send(PipelineEvent::Failed(format!("{err:#}")));
+                }
+            })
+            .context("could not start the listening thread")
+    }
+
+    /// Starts the live worker with `voice`, or gives it `voice`.
+    fn start_live_voice(&self, voice: LiveVoice) -> Result<()> {
+        let mut workers = self.workers.lock().expect("the workers");
+        if let Some((_, voices)) = &workers.live {
+            let _ = voices.send(voice);
+            return Ok(());
+        }
         let (voices, voices_rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("transmogrify-live".into())
             .spawn({
-                let (stop, speaking) = (stop.clone(), speaking.clone());
-                let root = models_root.to_path_buf();
-                move || live::run(&root, voice, io, &stop, &speaking, &events_tx, &voices_rx)
+                let (stop, speaking, live) =
+                    (self.stop.clone(), self.speaking.clone(), self.live.clone());
+                let (root, ends, events) = (
+                    self.models_root.clone(),
+                    self.ends.clone(),
+                    self.events_tx.clone(),
+                );
+                move || {
+                    live::run(
+                        &root, voice, &ends, &stop, &live, &speaking, &events, &voices_rx,
+                    );
+                }
             })
             .context("could not start the live voice")?;
-        Ok(Self {
-            stop,
-            speaking,
-            pause_ms: Arc::default(),
-            listen: None,
-            speak: None,
-            live: Some((thread, voices)),
-            events,
-            // Nobody listens; there are no words to speak.
-            jobs: mpsc::channel().0,
-        })
+        workers.live = Some((thread, voices));
+        Ok(())
     }
 
-    /// Whether this changes speech directly; see [`Pipeline::start_live`].
+    /// Whether the voice in use changes speech directly; see
+    /// [`Pipeline::start_live`].
     pub fn is_live(&self) -> bool {
-        self.live.is_some()
+        self.live.load(Ordering::Relaxed)
     }
 
-    /// Like [`Pipeline::set_voice`], for a pipeline that is live.
+    /// Switches to a voice that changes speech directly. The voice that
+    /// speaks words stays loaded. [`PipelineEvent::VoiceReady`] or
+    /// [`PipelineEvent::VoiceFailed`] follows.
     pub fn set_live_voice(&self, voice: LiveVoice) {
-        if let Some((_, voices)) = &self.live {
-            let _ = voices.send(voice);
+        self.live.store(true, Ordering::Relaxed);
+        if let Err(err) = self.start_live_voice(voice) {
+            let _ = self
+                .events_tx
+                .send(PipelineEvent::Failed(format!("{err:#}")));
         }
     }
 
@@ -283,16 +407,24 @@ impl Pipeline {
             .store((seconds * 1000.0) as u32, Ordering::Relaxed);
     }
 
-    /// Switches to another voice. [`PipelineEvent::VoiceReady`] or
+    /// Switches to another voice that speaks words, starting speech
+    /// recognition if a live voice was in use until now. That one stays
+    /// loaded. [`PipelineEvent::VoiceReady`] or
     /// [`PipelineEvent::VoiceFailed`] follows.
     pub fn set_voice(&self, voice: VoiceSelection) {
-        let _ = self.jobs.send(Job::SetVoice(voice));
+        self.live.store(false, Ordering::Relaxed);
+        if let Err(err) = self.start_words(voice) {
+            let _ = self
+                .events_tx
+                .send(PipelineEvent::Failed(format!("{err:#}")));
+        }
     }
 
     /// Speaks typed text on the virtual microphone with the current voice.
+    /// A live voice has no words to speak it with.
     pub fn say(&self, text: &str) {
         let text = text.trim();
-        if !text.is_empty() {
+        if !text.is_empty() && !self.is_live() {
             let _ = self.jobs.send(Job::Speak {
                 text: text.to_string(),
                 heard_at: Instant::now(),
@@ -303,8 +435,19 @@ impl Pipeline {
     }
 
     /// Synthesizes `text` with `voice` without touching the virtual
-    /// microphone. The audio arrives as [`PipelineEvent::Preview`].
+    /// microphone. The audio arrives as [`PipelineEvent::Preview`]. This
+    /// works while a live voice is in use, too.
     pub fn preview(&self, text: &str, voice: VoiceSelection) {
+        let started = {
+            let mut workers = self.workers.lock().expect("the workers");
+            self.start_speaker(&mut workers, voice.clone())
+        };
+        if let Err(err) = started {
+            let _ = self
+                .events_tx
+                .send(PipelineEvent::SpeakFailed(format!("{err:#}")));
+            return;
+        }
         let _ = self.jobs.send(Job::Preview {
             text: text.to_string(),
             voice,
@@ -322,15 +465,13 @@ impl Pipeline {
     /// another pipeline. Waits for a model that is being loaded.
     pub fn finish(&mut self) -> Option<PipelineIo> {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some((thread, _)) = self.live.take() {
-            return thread.join().ok();
+        let workers = std::mem::take(&mut *self.workers.lock().ok()?);
+        let threads = [workers.listen, workers.speak, workers.live.map(|(t, _)| t)];
+        for thread in threads.into_iter().flatten() {
+            let _ = thread.join();
         }
-        let mic = self.listen.take().and_then(|thread| thread.join().ok());
-        let voice = self.speak.take().and_then(|thread| thread.join().ok());
-        Some(PipelineIo {
-            mic: mic?,
-            voice: voice?,
-        })
+        let ends = std::mem::take(&mut self.ends);
+        Arc::into_inner(ends)?.into_io()
     }
 }
 
@@ -376,10 +517,13 @@ impl SharedTranscriber {
     }
 }
 
+/// Listens until `stop` is set, or a live voice is used instead (`live`).
+#[allow(clippy::too_many_arguments)]
 fn listen_loop(
-    mut stt: impl SpeechToText,
+    stt: &mut impl SpeechToText,
     mic: &mut rtrb::Consumer<f32>,
     stop: &AtomicBool,
+    live: &AtomicBool,
     speaking: &AtomicBool,
     pause_ms: &AtomicU32,
     events: &mpsc::Sender<PipelineEvent>,
@@ -399,6 +543,15 @@ fn listen_loop(
     let _ = events.send(PipelineEvent::Ready);
 
     while !stop.load(Ordering::Relaxed) {
+        if live.load(Ordering::Relaxed) {
+            // Another voice listens now; forget what was half heard.
+            stt.reset();
+            let _ = events.send(PipelineEvent::Partial(String::new()));
+            if hearing {
+                let _ = events.send(PipelineEvent::Hearing(false));
+            }
+            return Ok(());
+        }
         let available = mic.slots();
         if available < CHUNK {
             std::thread::sleep(Duration::from_millis(5));
@@ -529,7 +682,10 @@ struct Speaker {
     /// Samples as given and as prepared for cloning, most recent last.
     references: Vec<(Option<Arc<ReferenceClip>>, Arc<ReferenceClip>)>,
     selection: VoiceSelection,
-    out: rtrb::Producer<f32>,
+    ends: Arc<Ends>,
+    /// The virtual microphone, while no live voice is in use.
+    out: Option<rtrb::Producer<f32>>,
+    live: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     speaking: Arc<AtomicBool>,
     events: mpsc::Sender<PipelineEvent>,
@@ -539,6 +695,9 @@ impl Speaker {
     fn run(&mut self, jobs: mpsc::Receiver<Job>) {
         self.announce_voice();
         while !self.stop.load(Ordering::Relaxed) {
+            if self.live.load(Ordering::Relaxed) {
+                self.give_back();
+            }
             let job = match jobs.recv_timeout(Duration::from_millis(100)) {
                 Ok(job) => job,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -592,6 +751,13 @@ impl Speaker {
                     let _ = self.events.send(event);
                 }
             }
+        }
+    }
+
+    /// Gives the virtual microphone back, for a live voice.
+    fn give_back(&mut self) {
+        if let Some(out) = self.out.take() {
+            self.ends.put_voice(out);
         }
     }
 
@@ -679,7 +845,12 @@ impl Speaker {
             Ok(()) => PipelineEvent::VoiceReady,
             Err(err) => PipelineEvent::VoiceFailed(format!("{err:#}")),
         };
-        let _ = self.events.send(event);
+        // While a live voice is in use, this one is not the app's concern.
+        if !self.live.load(Ordering::Relaxed) {
+            let _ = self.events.send(event);
+        } else if let PipelineEvent::VoiceFailed(message) = event {
+            log::warn!("the waiting voice could not be loaded: {message}");
+        }
     }
 
     /// Loads what `selection` needs; preparing the sample now keeps the
@@ -843,12 +1014,24 @@ impl Speaker {
             {
                 return false;
             }
-            let room = self.out.slots().min(rest.len());
+            if self.live.load(Ordering::Relaxed) {
+                // A live voice took over; it needs the virtual microphone.
+                self.give_back();
+                return false;
+            }
+            if self.out.is_none() {
+                self.out = self.ends.take_voice();
+            }
+            let Some(out) = self.out.as_mut() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            let room = out.slots().min(rest.len());
             if room == 0 {
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
-            if let Ok(mut chunk) = self.out.write_chunk(room) {
+            if let Ok(mut chunk) = out.write_chunk(room) {
                 let (first, second) = chunk.as_mut_slices();
                 first.copy_from_slice(&rest[..first.len()]);
                 second.copy_from_slice(&rest[first.len()..room]);

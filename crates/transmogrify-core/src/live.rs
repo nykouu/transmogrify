@@ -10,9 +10,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use sherpa_onnx::LinearResampler;
 
-use crate::audio::PipelineIo;
 use crate::classic::lpc::{self, LiveChip};
-use crate::pipeline::PipelineEvent;
+use crate::pipeline::{Ends, PipelineEvent};
 use crate::rvc::host::RemoteRvc;
 use crate::rvc::{installed, Manner, BLEND_MS};
 use crate::SAMPLE_RATE;
@@ -54,23 +53,81 @@ const MAX_WAITING: usize = SAMPLE_RATE as usize * 9 / 100;
 /// After a failure, the voice is started again, but not all the time.
 const RETRY: Duration = Duration::from_secs(30);
 
-/// Runs until `stop` is set, then gives the audio ends back.
+/// The audio ends, while a live voice is in use; see [`Ends`].
+struct Held<'a> {
+    ends: &'a Ends,
+    mic: Option<rtrb::Consumer<f32>>,
+    voice: Option<rtrb::Producer<f32>>,
+}
+
+impl<'a> Held<'a> {
+    fn new(ends: &'a Ends) -> Self {
+        Self {
+            ends,
+            mic: None,
+            voice: None,
+        }
+    }
+
+    /// Both ends, once the other workers have let go of them.
+    fn both(&mut self) -> Option<(&mut rtrb::Consumer<f32>, &mut rtrb::Producer<f32>)> {
+        if self.mic.is_none() {
+            self.mic = self.ends.take_mic();
+        }
+        if self.voice.is_none() {
+            self.voice = self.ends.take_voice();
+        }
+        Some((self.mic.as_mut()?, self.voice.as_mut()?))
+    }
+
+    /// Throws away what was said, if the microphone is held.
+    fn skip(&mut self) {
+        if let Some(mic) = self.mic.as_mut() {
+            skip(mic);
+        }
+    }
+
+    fn release(&mut self) {
+        if let Some(mic) = self.mic.take() {
+            self.ends.put_mic(mic);
+        }
+        if let Some(voice) = self.voice.take() {
+            self.ends.put_voice(voice);
+        }
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Runs until `stop` is set. The audio ends are held only while `live` is
+/// set: otherwise a voice that speaks words is in use, and the loaded
+/// voice waits here to be used again.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     models_root: &Path,
     mut voice: LiveVoice,
-    mut io: PipelineIo,
+    ends: &Ends,
     stop: &AtomicBool,
+    live: &AtomicBool,
     speaking: &AtomicBool,
     events: &mpsc::Sender<PipelineEvent>,
     voices: &mpsc::Receiver<LiveVoice>,
-) -> PipelineIo {
+) {
+    let mut held = Held::new(ends);
     let mut failed: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
         let mut worked = false;
         let result = Worker::start(models_root, &voice, stop).and_then(|mut worker| {
             worked = true;
-            let _ = events.send(PipelineEvent::VoiceReady);
-            worker.run(&mut voice, &mut io, stop, speaking, events, voices)
+            // Unless another kind of voice was chosen meanwhile.
+            if live.load(Ordering::Relaxed) {
+                let _ = events.send(PipelineEvent::VoiceReady);
+            }
+            worker.run(&mut voice, &mut held, stop, live, speaking, events, voices)
         });
         if stop.load(Ordering::Relaxed) {
             break;
@@ -81,18 +138,26 @@ pub(crate) fn run(
             failed = Some(Instant::now());
             continue;
         }
-        let _ = events.send(PipelineEvent::VoiceFailed(format!("{err:#}")));
-        // Another voice may work.
+        if live.load(Ordering::Relaxed) {
+            let _ = events.send(PipelineEvent::VoiceFailed(format!("{err:#}")));
+        } else {
+            log::warn!("the waiting live voice could not be loaded: {err:#}");
+        }
+        // Another voice may work, or this one again when it is chosen.
         failed = None;
         while !stop.load(Ordering::Relaxed) {
-            skip(&mut io.mic);
+            if live.load(Ordering::Relaxed) {
+                held.both();
+                held.skip();
+            } else {
+                held.release();
+            }
             if let Ok(other) = voices.recv_timeout(Duration::from_millis(100)) {
                 voice = other;
                 break;
             }
         }
     }
-    io
 }
 
 /// Throws away what nobody will change any more.
@@ -243,17 +308,19 @@ impl<'a> Worker<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
         voice: &mut LiveVoice,
-        io: &mut PipelineIo,
+        held: &mut Held,
         stop: &AtomicBool,
+        live: &AtomicBool,
         speaking: &AtomicBool,
         events: &mpsc::Sender<PipelineEvent>,
         voices: &mpsc::Receiver<LiveVoice>,
     ) -> Result<()> {
         // What was said while the voice was loading is old by now.
-        skip(&mut io.mic);
+        held.skip();
         let mut active = false;
         let mut reported: Option<Instant> = None;
         let mut samples = Vec::new();
@@ -263,24 +330,40 @@ impl<'a> Worker<'a> {
                     self.adjust(&new)?;
                 } else {
                     self.load(&new)?;
-                    skip(&mut io.mic);
+                    held.skip();
                 }
                 *voice = new;
-                let _ = events.send(PipelineEvent::VoiceReady);
+                if live.load(Ordering::Relaxed) {
+                    let _ = events.send(PipelineEvent::VoiceReady);
+                }
             }
-            if !speaking.load(Ordering::Relaxed) {
-                // The real voice is in use.
-                skip(&mut io.mic);
+            let in_use = live.load(Ordering::Relaxed);
+            if !in_use {
+                // A voice that speaks words is in use; this one waits.
+                held.release();
+            }
+            if !in_use || !speaking.load(Ordering::Relaxed) {
+                // Or the real voice is in use.
+                held.skip();
                 if std::mem::take(&mut active) {
                     self.reset()?;
                 }
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
-            active = true;
+            let Some((mic, _)) = held.both() else {
+                // Still in use by the other kind of voice, for a moment.
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            if !active {
+                // What was said before is old by now.
+                skip(mic);
+                active = true;
+            }
             samples.clear();
-            let available = io.mic.slots();
-            if let Ok(chunk) = io.mic.read_chunk(available) {
+            let available = mic.slots();
+            if let Ok(chunk) = mic.read_chunk(available) {
                 samples.extend(chunk);
             }
             if samples.is_empty() {
@@ -303,7 +386,10 @@ impl<'a> Worker<'a> {
                     Some(up) => up.resample(&sound, false),
                     None => sound,
                 };
-                let waiting = play(&mut io.voice, &sound);
+                let waiting = match held.both() {
+                    Some((_, out)) => play(out, &sound),
+                    None => 0,
+                };
                 // Silence takes no time at all.
                 let speech = sound.iter().any(|s| s.abs() > 0.003);
                 if speech && reported.is_none_or(|last| last.elapsed() > Duration::from_secs(1)) {
