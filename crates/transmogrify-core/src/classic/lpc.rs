@@ -18,7 +18,7 @@ use crate::utau::{bank::resample, pitch};
 /// The chips speak at 8 kHz.
 pub const RATE: u32 = 8_000;
 /// Samples in a frame (25 ms), and in each of its eight interpolation steps.
-const FRAME: usize = 200;
+pub const FRAME: usize = 200;
 const STEP: usize = FRAME / 8;
 
 /// One chip's tables.
@@ -123,7 +123,7 @@ const LATER_CHIRP: [u8; 52] = [
 /// shift: an eighth, an eighth, an eighth, a quarter… then all the way.
 const INTERPOLATION: [u32; 8] = [3, 3, 3, 2, 2, 1, 1, 0];
 
-pub const CHIPS: [Chip; 3] = [
+pub static CHIPS: [Chip; 3] = [
     Chip {
         id: "tms5100",
         name: "TMS5100",
@@ -222,19 +222,46 @@ fn analyse(samples: &[f32], rate: u32, chip: &Chip, shift: f32) -> Vec<Analysed>
         emphasised.push(s - 0.9375 * last);
         last = s;
     }
-    let hamming: Vec<f32> = (0..WINDOW)
-        .map(|n| 0.54 - 0.46 * (std::f32::consts::TAU * n as f32 / (WINDOW - 1) as f32).cos())
-        .collect();
-    let window_power: f32 = hamming.iter().map(|w| w * w).sum::<f32>() / WINDOW as f32;
-
+    let analyser = Analyser::new(chip);
     let mut analysed = Vec::with_capacity(frames);
+    let mut window = [0.0f32; WINDOW];
     for frame in 0..frames {
         let centre = frame * FRAME + FRAME / 2;
-        let mut windowed = [0.0f32; WINDOW];
-        for (n, slot) in windowed.iter_mut().enumerate() {
+        for (n, slot) in window.iter_mut().enumerate() {
             let at = (centre + n).checked_sub(WINDOW / 2);
-            *slot = at.and_then(|i| emphasised.get(i)).copied().unwrap_or(0.0) * hamming[n];
+            *slot = at.and_then(|i| emphasised.get(i)).copied().unwrap_or(0.0);
         }
+        let hz = pitches.get(frame).copied().unwrap_or(0.0);
+        analysed.push(analyser.analyse(&window, hz, shift));
+    }
+    analysed
+}
+
+/// What frames are worked out from.
+struct Analyser {
+    hamming: [f32; WINDOW],
+    window_power: f32,
+    /// How loud a pulse train of the chirp is, times its period.
+    chirp_power: f32,
+}
+
+impl Analyser {
+    fn new(chip: &Chip) -> Self {
+        let hamming: [f32; WINDOW] = std::array::from_fn(|n| {
+            0.54 - 0.46 * (std::f32::consts::TAU * n as f32 / (WINDOW - 1) as f32).cos()
+        });
+        let window_power = hamming.iter().map(|w| w * w).sum::<f32>() / WINDOW as f32;
+        Self {
+            hamming,
+            window_power,
+            chirp_power: chip.chirp.iter().map(|&c| f32::from(c as i8).powi(2)).sum(),
+        }
+    }
+
+    /// A frame from two frames of pre-emphasised speech around it, with the
+    /// pitch heard there (Hz, 0 for none).
+    fn analyse(&self, window: &[f32; WINDOW], hz: f32, shift: f32) -> Analysed {
+        let windowed: [f32; WINDOW] = std::array::from_fn(|n| window[n] * self.hamming[n]);
         let mut r = [0.0f32; 11];
         for (lag, value) in r.iter_mut().enumerate() {
             *value = windowed[lag..]
@@ -243,27 +270,22 @@ fn analyse(samples: &[f32], rate: u32, chip: &Chip, shift: f32) -> Vec<Analysed>
                 .map(|(a, b)| a * b)
                 .sum();
         }
-        let level = (r[0] / WINDOW as f32 / window_power).sqrt();
+        let level = (r[0] / WINDOW as f32 / self.window_power).sqrt();
         let (k, error) = reflection(&r);
-        let residual = (error.max(0.0) / WINDOW as f32 / window_power).sqrt();
-        let hz = pitches.get(frame).copied().unwrap_or(0.0);
+        let residual = (error.max(0.0) / WINDOW as f32 / self.window_power).sqrt();
         let period = (hz > 0.0).then(|| RATE as f32 / (hz * (shift / 12.0).exp2()));
         // A pulse train of the chirp, at this period, is this loud.
         let excitation = match period {
-            Some(period) => {
-                let power: f32 = chip.chirp.iter().map(|&c| f32::from(c as i8).powi(2)).sum();
-                (power / period.max(1.0)).sqrt()
-            }
+            Some(period) => (self.chirp_power / period.max(1.0)).sqrt(),
             None => 64.0,
         };
-        analysed.push(Analysed {
+        Analysed {
             k,
             drive: residual / excitation,
             level,
             period,
-        });
+        }
     }
-    analysed
 }
 
 /// Analysed frames rounded to the chip's tables, with the strongest given
@@ -287,18 +309,24 @@ fn quantise(analysed: &[Analysed], chip: &Chip, loudest: usize) -> Vec<Frame> {
             if a.level <= quietest || a.level <= 1e-5 {
                 return Frame::default();
             }
-            let energy = nearest_log(&chip.energy[1..15], a.drive * scale) + 1;
-            let pitch = a.period.map_or(0, |period| {
-                // The table's first entry is “unvoiced”.
-                nearest(&chip.pitch[1..], period) + 1
-            });
-            let mut k = [0; 10];
-            for (i, slot) in k.iter_mut().enumerate() {
-                *slot = nearest(chip.k[i], a.k[i] * 512.0);
-            }
-            Frame { energy, pitch, k }
+            frame_of(a, chip, scale)
         })
         .collect()
+}
+
+/// An analysed frame rounded to the chip's tables, with its energy times
+/// `scale`.
+fn frame_of(a: &Analysed, chip: &Chip, scale: f32) -> Frame {
+    let energy = nearest_log(&chip.energy[1..15], a.drive * scale) + 1;
+    let pitch = a.period.map_or(0, |period| {
+        // The table's first entry is “unvoiced”.
+        nearest(&chip.pitch[1..], period) + 1
+    });
+    let mut k = [0; 10];
+    for (i, slot) in k.iter_mut().enumerate() {
+        *slot = nearest(chip.k[i], a.k[i] * 512.0);
+    }
+    Frame { energy, pitch, k }
 }
 
 /// Reflection coefficients from autocorrelation (Levinson–Durbin), in the
@@ -354,17 +382,47 @@ fn nearest_log(table: &[i32], value: f32) -> usize {
 
 /// Plays frames through the chip, at [`RATE`], from -1 to 1.
 pub fn decode(frames: &[Frame], chip: &Chip) -> Vec<f32> {
+    let mut decoder = Decoder::new(chip);
     let mut out = Vec::with_capacity((frames.len() + 1) * FRAME);
-    let mut energy = 0i32;
-    let mut previous_energy = 0i32;
-    let mut pitch = 0i32;
-    let mut k = [0i32; 10];
-    let mut x = [0i32; 10];
-    let mut pitch_count = 0i32;
-    let mut rng: u16 = 0x1FFF;
-    let mut old = Frame::default();
     // A silent frame at the end lets the last one fade out.
     for new in frames.iter().copied().chain([Frame::default()]) {
+        decoder.frame(new, &mut out);
+    }
+    out
+}
+
+/// The chip, playing one frame after another.
+pub struct Decoder<'a> {
+    chip: &'a Chip,
+    energy: i32,
+    previous_energy: i32,
+    pitch: i32,
+    k: [i32; 10],
+    x: [i32; 10],
+    pitch_count: i32,
+    rng: u16,
+    old: Frame,
+}
+
+impl<'a> Decoder<'a> {
+    pub fn new(chip: &'a Chip) -> Self {
+        Self {
+            chip,
+            energy: 0,
+            previous_energy: 0,
+            pitch: 0,
+            k: [0; 10],
+            x: [0; 10],
+            pitch_count: 0,
+            rng: 0x1FFF,
+            old: Frame::default(),
+        }
+    }
+
+    /// Plays a frame: [`FRAME`] samples, moving from the last frame to it.
+    pub fn frame(&mut self, new: Frame, out: &mut Vec<f32>) {
+        let chip = self.chip;
+        let old = self.old;
         let inhibit = old.unvoiced() != new.unvoiced() && !(old.silent() || new.silent())
             || old.silent() && !new.silent()
             || !old.silent() && old.unvoiced() && new.silent();
@@ -388,9 +446,9 @@ pub fn decode(frames: &[Frame], chip: &Chip) -> Vec<f32> {
         for (step, &shift) in INTERPOLATION.iter().enumerate() {
             let last = step + 1 == INTERPOLATION.len();
             if !inhibit || last {
-                energy += (target_energy - energy) >> shift;
-                pitch += (target_pitch - pitch) >> shift;
-                for (current, target) in k.iter_mut().zip(target_k) {
+                self.energy += (target_energy - self.energy) >> shift;
+                self.pitch += (target_pitch - self.pitch) >> shift;
+                for (current, target) in self.k.iter_mut().zip(target_k) {
                     *current += (target - *current) >> shift;
                 }
             }
@@ -398,45 +456,45 @@ pub fn decode(frames: &[Frame], chip: &Chip) -> Vec<f32> {
             let unvoiced = if last { new.unvoiced() } else { old.unvoiced() };
             for _ in 0..STEP {
                 let excitation: i32 = if unvoiced {
-                    if rng & 1 == 1 {
+                    if self.rng & 1 == 1 {
                         -64
                     } else {
                         64
                     }
                 } else {
-                    i32::from(chip.chirp[(pitch_count as usize).min(51)] as i8)
+                    i32::from(chip.chirp[(self.pitch_count as usize).min(51)] as i8)
                 };
+                let rng = self.rng;
                 let bit = ((rng >> 12) ^ (rng >> 3) ^ (rng >> 2) ^ rng) & 1;
-                rng = ((rng << 1) | bit) & 0x1FFF;
+                self.rng = ((rng << 1) | bit) & 0x1FFF;
 
                 // The lattice filter, in the chip's fixed point.
-                let mut u = multiply(previous_energy, excitation << 6);
+                let mut u = multiply(self.previous_energy, excitation << 6);
                 let mut stage = [0i32; 10];
                 for i in (0..10).rev() {
-                    u -= multiply(k[i], x[i]);
+                    u -= multiply(self.k[i], self.x[i]);
                     stage[i] = u;
                 }
                 for i in (1..10).rev() {
-                    x[i] = x[i - 1] + multiply(k[i - 1], stage[i - 1]);
+                    self.x[i] = self.x[i - 1] + multiply(self.k[i - 1], stage[i - 1]);
                 }
-                x[0] = stage[0];
-                previous_energy = energy;
+                self.x[0] = stage[0];
+                self.previous_energy = self.energy;
 
                 // The DAC: 14 bits clipped to its range, of which the top
                 // ten are heard.
                 let sample = stage[0].clamp(-2048, 2047) & !0xF;
                 out.push(sample as f32 / 2048.0);
 
-                pitch_count += 1;
-                if pitch_count >= pitch {
-                    pitch_count = 0;
+                self.pitch_count += 1;
+                if self.pitch_count >= self.pitch {
+                    self.pitch_count = 0;
                 }
-                pitch_count &= 0x1FF;
+                self.pitch_count &= 0x1FF;
             }
         }
-        old = new;
+        self.old = new;
     }
-    out
 }
 
 /// The chip's multiplier: a 10-bit coefficient times a 14-bit value.
@@ -444,6 +502,152 @@ fn multiply(a: i32, b: i32) -> i32 {
     let a = (a + 512).rem_euclid(1024) - 512;
     let b = (b + 16384).rem_euclid(32768) - 16384;
     (a * b) >> 9
+}
+
+/// How much quieter than the loudest recent speech is silence, live (dB).
+const LIVE_FLOOR: f32 = 40.0;
+/// Below this level, the microphone is taken to be silent.
+const LIVE_SILENCE: f32 = 0.002;
+/// Speech is at least this many times louder than the room's own noise,
+/// which the chip would otherwise hiss along with.
+const OVER_NOISE: f32 = 2.5;
+/// How fast the noise level may rise, each frame (about 2 dB a second).
+const NOISE_RISE: f32 = 1.006;
+/// How fast the loudest level and the strongest drive are forgotten, each
+/// frame (half in about 5 s).
+const LIVE_MEMORY: f32 = 0.9965;
+/// The strongest frames get at most this energy; it is lowered while the
+/// chip clips, and raised again while it does not.
+const LIVE_LOUDEST: usize = 12;
+/// Where it starts, a step below, as the first word is often the loudest.
+const LIVE_START: usize = 11;
+const LIVE_QUIETEST: usize = 9;
+/// Frames without clipping before the energy is raised a step (5 s).
+const CALM_FRAMES: u32 = 200;
+/// Clipping again within this many frames (0.5 s) lowers the energy.
+const CLIP_AGAIN: u32 = 20;
+
+/// Samples from when speech goes in live until the chip has said it: the
+/// analysis window, and the frame the chip moves through to it.
+pub const DELAY: usize = WINDOW + FRAME;
+
+/// The chip saying again what is said into the microphone, a frame at a
+/// time, at [`RATE`]: the sound of each frame comes out two frames after
+/// it went in.
+pub struct LiveChip {
+    chip: &'static Chip,
+    shift: f32,
+    analyser: Analyser,
+    decoder: Decoder<'static>,
+    /// Speech not yet past the analysis window, as heard and pre-emphasised.
+    raw: Vec<f32>,
+    emphasised: Vec<f32>,
+    last: f32,
+    loudest: f32,
+    /// The room's noise: the quietest recent level.
+    noise: f32,
+    strongest: f32,
+    energy_step: usize,
+    calm: u32,
+    /// Frames since the chip last clipped.
+    since_clip: u32,
+    /// Frames before the energy may be lowered again.
+    hold: u32,
+}
+
+impl LiveChip {
+    pub fn new(chip: &'static Chip, shift: f32) -> Self {
+        Self {
+            chip,
+            shift,
+            analyser: Analyser::new(chip),
+            decoder: Decoder::new(chip),
+            raw: vec![0.0; WINDOW - FRAME],
+            emphasised: vec![0.0; WINDOW - FRAME],
+            last: 0.0,
+            loudest: 0.0,
+            noise: f32::MAX,
+            strongest: 0.0,
+            energy_step: LIVE_START,
+            calm: 0,
+            since_clip: u32::MAX,
+            hold: 0,
+        }
+    }
+
+    pub fn chip(&self) -> &'static Chip {
+        self.chip
+    }
+
+    pub fn set_shift(&mut self, shift: f32) {
+        self.shift = shift;
+    }
+
+    /// Forgets what was said, as after a pause in use.
+    pub fn reset(&mut self) {
+        *self = Self::new(self.chip, self.shift);
+    }
+
+    /// Takes speech at [`RATE`]; returns the chip's sound for every whole
+    /// frame taken.
+    pub fn change(&mut self, samples: &[f32]) -> Vec<f32> {
+        for &s in samples {
+            self.raw.push(s);
+            self.emphasised.push(s - 0.9375 * self.last);
+            self.last = s;
+        }
+        let mut out = Vec::new();
+        while self.raw.len() >= WINDOW {
+            let raw: &[f32; WINDOW] = self.raw[..WINDOW].try_into().expect("a whole window");
+            let window: &[f32; WINDOW] = self.emphasised[..WINDOW]
+                .try_into()
+                .expect("a whole window");
+            let hz = pitch::track(raw, RATE, WINDOW)
+                .first()
+                .copied()
+                .unwrap_or(0.0);
+            let analysed = self.analyser.analyse(window, hz, self.shift);
+            self.loudest = (self.loudest * LIVE_MEMORY).max(analysed.level);
+            let quietest = self.loudest * 10f32.powf(-LIVE_FLOOR / 20.0);
+            self.noise = (self.noise * NOISE_RISE).min(analysed.level);
+            let gate = quietest.max(LIVE_SILENCE).max(self.noise * OVER_NOISE);
+            let frame = if analysed.level <= gate {
+                Frame::default()
+            } else {
+                self.strongest = (self.strongest * LIVE_MEMORY).max(analysed.drive);
+                let scale = self.chip.energy[self.energy_step] as f32 / self.strongest.max(1e-9);
+                frame_of(&analysed, self.chip, scale)
+            };
+            let start = out.len();
+            self.decoder.frame(frame, &mut out);
+            // Keep the chip from clipping, as far as it can be: a lone click
+            // is better than speaking much quieter, so only clipping that
+            // comes back soon lowers it, a step at a time.
+            self.hold = self.hold.saturating_sub(1);
+            if out[start..].iter().any(|s| s.abs() >= 0.99) {
+                if self.since_clip < CLIP_AGAIN
+                    && self.hold == 0
+                    && self.energy_step > LIVE_QUIETEST
+                {
+                    self.energy_step -= 1;
+                    // Not again until the lower step has been heard.
+                    self.hold = CLIP_AGAIN;
+                }
+                self.since_clip = 0;
+                self.calm = 0;
+            } else {
+                self.since_clip = self.since_clip.saturating_add(1);
+                self.calm += 1;
+                if self.calm > CALM_FRAMES && self.energy_step < LIVE_LOUDEST {
+                    self.energy_step += 1;
+                    self.calm = 0;
+                }
+            }
+            self.raw.drain(..FRAME);
+            self.emphasised.drain(..FRAME);
+        }
+        out
+    }
 }
 
 /// Speech at `rate`, said again by the chip, at `rate`.
@@ -606,6 +810,42 @@ mod tests {
         assert!(frames[14..].iter().all(Frame::silent));
         let output = decode(&frames, chip);
         assert!(output[3_000..].iter().all(|s| s.abs() < 0.05));
+    }
+
+    /// Live, a vowel comes out with its pitch and formant, a frame at a
+    /// time, however it is handed over.
+    #[test]
+    fn live_frames() {
+        // A quiet room first, then a vowel.
+        let mut seed = 1u32;
+        let mut input: Vec<f32> = (0..2_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1u32 << 24) as f32 * 0.01 - 0.005
+            })
+            .collect();
+        input.extend(vowel(120.0, 1.0));
+        let mut live = LiveChip::new(&CHIPS[2], 0.0);
+        let mut output = Vec::new();
+        for piece in input.chunks(137) {
+            output.extend(live.change(piece));
+        }
+        assert_eq!(output.len(), input.len() / FRAME * FRAME);
+        // The room's noise is not spoken.
+        assert!(output[..1_600].iter().all(|s| s.abs() < 0.01));
+        let middle = &output[5_000..9_000];
+        let hz = pitch::median(&pitch::track(middle, RATE, 200)).unwrap();
+        assert!((hz / 120.0 - 1.0).abs() < 0.06, "{hz} Hz");
+        let f1 = peak(middle, 500.0, 950.0);
+        assert!((600.0..820.0).contains(&f1), "F1 {f1}");
+        let level = (middle.iter().map(|s| s * s).sum::<f32>() / middle.len() as f32).sqrt();
+        assert!(level > 0.03, "{level}");
+        // Silence after it is silent.
+        let mut quiet = Vec::new();
+        for _ in 0..10 {
+            quiet.extend(live.change(&[0.0; FRAME]));
+        }
+        assert!(quiet[4 * FRAME..].iter().all(|s| s.abs() < 0.01));
     }
 
     #[test]

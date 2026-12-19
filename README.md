@@ -158,6 +158,12 @@ download. Choose **New Voice → Classic Voice**:
   rounded to the chip's own tables and played through an emulation of the
   chip at 8 kHz.
 
+TI LPC can also **change your voice live**, like an RVC voice: turn on
+**Change My Voice Live** and the chip says what you say, as you say it,
+with your own pitch moved by **Pitch** and no speech recognition between.
+It is about 75 ms behind you. The room's steady noise is left out, and if
+the chip clips it speaks a step quieter for a while.
+
 **Pitch** moves the voice up or down in semitones; speed is in the voice's
 settings. In typed text, each engine's own commands work: `[:rate 250]` or
 `[:voice betty]` for SharpVox and TI LPC, `[[rate 250]]`, `[[pbas 150]]` or

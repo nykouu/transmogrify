@@ -154,6 +154,10 @@ pub fn rebuild(state: &State) {
             // Translators: a kind of voice; UTAU is a name.
             PresetVoice::Utau { .. } => tr("UTAU"),
             PresetVoice::Cloud(ref voice) => voice.provider.name().to_string(),
+            // Translators: {} is a kind of voice, TI LPC; it changes speech live.
+            PresetVoice::Classic(ref voice) if voice.is_live() => {
+                tr("{}, live").replace("{}", voice.engine.name())
+            }
             PresetVoice::Classic(ref voice) => voice.engine.name().to_string(),
         };
         let is_active = active.is_preset(&preset.id);
@@ -375,7 +379,11 @@ fn edit(state: &Rc<State>, id: &str) {
             let limit = f64::from(MAX_PITCH);
             let row = adw::SpinRow::with_range(-limit, limit, 1.0);
             row.set_title(&tr("Pitch"));
-            row.set_subtitle(&tr("Semitones above the voice’s own"));
+            row.set_subtitle(&if voice.is_live() {
+                tr("Semitones above yours")
+            } else {
+                tr("Semitones above the voice’s own")
+            });
             row.set_value(f64::from(voice.pitch));
             list.append(&row);
             Some(row)

@@ -1,5 +1,6 @@
 //! Voices that change speech while it is spoken, without turning it into
-//! words: microphone → [`crate::rvc`] → virtual microphone.
+//! words: microphone → [`crate::rvc`] or a speech chip
+//! ([`crate::classic::lpc`]) → virtual microphone.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +11,7 @@ use anyhow::{Context as _, Result};
 use sherpa_onnx::LinearResampler;
 
 use crate::audio::PipelineIo;
+use crate::classic::lpc::{self, LiveChip};
 use crate::pipeline::PipelineEvent;
 use crate::rvc::host::RemoteRvc;
 use crate::rvc::{installed, Manner, BLEND_MS};
@@ -17,10 +19,32 @@ use crate::SAMPLE_RATE;
 
 /// A voice to change into.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LiveVoice {
-    pub model: PathBuf,
-    pub index: Option<PathBuf>,
-    pub manner: Manner,
+pub enum LiveVoice {
+    Rvc {
+        model: PathBuf,
+        index: Option<PathBuf>,
+        manner: Manner,
+    },
+    /// One of Texas Instruments' speech chips, pitched `pitch` semitones
+    /// higher than the speaker.
+    Chip { chip: String, pitch: f32 },
+}
+
+impl LiveVoice {
+    /// Whether changing from `self` to `other` needs another voice loaded,
+    /// rather than settings changed.
+    fn same_voice(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Rvc { model, index, .. },
+                Self::Rvc {
+                    model: m, index: i, ..
+                },
+            ) => (model, index) == (m, i),
+            (Self::Chip { chip, .. }, Self::Chip { chip: c, .. }) => chip == c,
+            _ => false,
+        }
+    }
 }
 
 /// Sound kept ready, because not every piece takes equally long (25 ms).
@@ -79,25 +103,40 @@ fn skip(mic: &mut rtrb::Consumer<f32>) {
     }
 }
 
+/// What changes the voice.
+enum Engine {
+    Rvc,
+    Chip(Box<LiveChip>),
+}
+
 struct Worker<'a> {
-    rvc: RemoteRvc,
-    /// To 16 kHz, and from the voice's sample rate.
+    models_root: PathBuf,
+    /// Kept once started, with the voices it keeps ready, while a chip is
+    /// in use.
+    rvc: Option<RemoteRvc>,
+    engine: Engine,
+    /// To the engine's sample rate, and from the voice's.
     down: LinearResampler,
     up: Option<LinearResampler>,
     stop: &'a AtomicBool,
-    /// Speech at 16 kHz that is not a whole piece yet.
+    /// Speech at the engine's rate that is not a whole piece yet.
     heard: Vec<f32>,
+}
+
+/// Speech RVC voices hear, in Hz.
+const RVC_RATE: u32 = 16_000;
+
+fn resampler(from: u32, to: u32) -> Result<LinearResampler> {
+    LinearResampler::create(from as i32, to as i32).context("could not create the resampler")
 }
 
 impl<'a> Worker<'a> {
     fn start(models_root: &Path, voice: &LiveVoice, stop: &'a AtomicBool) -> Result<Self> {
-        if !installed(models_root) {
-            anyhow::bail!("the models for RVC voices are not installed");
-        }
         let mut worker = Self {
-            rvc: RemoteRvc::start(models_root)?,
-            down: LinearResampler::create(SAMPLE_RATE as i32, 16_000)
-                .context("could not create the resampler")?,
+            models_root: models_root.to_path_buf(),
+            rvc: None,
+            engine: Engine::Rvc,
+            down: resampler(SAMPLE_RATE, RVC_RATE)?,
             up: None,
             stop,
             heard: Vec::new(),
@@ -109,16 +148,99 @@ impl<'a> Worker<'a> {
     fn load(&mut self, voice: &LiveVoice) -> Result<()> {
         let stop = self.stop;
         let stopped = || stop.load(Ordering::Relaxed);
-        self.rvc.set_manner(voice.manner)?;
-        let rate = self
-            .rvc
-            .load(&voice.model, voice.index.as_deref(), &stopped)?;
+        let rate = match voice {
+            LiveVoice::Rvc {
+                model,
+                index,
+                manner,
+            } => {
+                if self.rvc.is_none() {
+                    if !installed(&self.models_root) {
+                        anyhow::bail!("the models for RVC voices are not installed");
+                    }
+                    self.rvc = Some(RemoteRvc::start(&self.models_root)?);
+                }
+                let rvc = self.rvc.as_mut().expect("started above");
+                rvc.set_manner(*manner)?;
+                let rate = rvc.load(model, index.as_deref(), &stopped)?;
+                self.engine = Engine::Rvc;
+                self.down = resampler(SAMPLE_RATE, RVC_RATE)?;
+                rate
+            }
+            LiveVoice::Chip { chip, pitch } => {
+                let chip = lpc::chip(chip)
+                    .with_context(|| format!("there is no speech chip called {chip}"))?;
+                self.engine = Engine::Chip(Box::new(LiveChip::new(chip, *pitch)));
+                self.down = resampler(SAMPLE_RATE, lpc::RATE)?;
+                lpc::RATE
+            }
+        };
         self.up = (rate != SAMPLE_RATE)
-            .then(|| LinearResampler::create(rate as i32, SAMPLE_RATE as i32))
-            .map(|resampler| resampler.context("could not create the resampler"))
+            .then(|| resampler(rate, SAMPLE_RATE))
             .transpose()?;
         self.heard.clear();
         Ok(())
+    }
+
+    /// Changes settings that need no other voice.
+    fn adjust(&mut self, voice: &LiveVoice) -> Result<()> {
+        match (voice, &mut self.engine) {
+            (LiveVoice::Rvc { manner, .. }, Engine::Rvc) => {
+                if let Some(rvc) = &mut self.rvc {
+                    rvc.set_manner(*manner)?;
+                }
+            }
+            (LiveVoice::Chip { pitch, .. }, Engine::Chip(chip)) => chip.set_shift(*pitch),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Samples at the engine's rate that make a piece.
+    fn piece(&self) -> usize {
+        match &self.engine {
+            Engine::Rvc => self.rvc.as_ref().map_or(1, RemoteRvc::piece),
+            Engine::Chip(_) => lpc::FRAME,
+        }
+    }
+
+    fn reset(&mut self) -> Result<()> {
+        self.heard.clear();
+        match &mut self.engine {
+            Engine::Rvc => {
+                if let Some(rvc) = &mut self.rvc {
+                    rvc.reset()?;
+                }
+            }
+            Engine::Chip(chip) => chip.reset(),
+        }
+        Ok(())
+    }
+
+    /// From the start of a piece until it is played, besides waiting.
+    fn delay(&self, piece: usize, took: Duration) -> Duration {
+        match &self.engine {
+            Engine::Rvc => {
+                Duration::from_millis(
+                    piece as u64 * 1000 / u64::from(RVC_RATE) + u64::from(BLEND_MS),
+                ) + took
+            }
+            Engine::Chip(_) => {
+                Duration::from_millis(lpc::DELAY as u64 * 1000 / u64::from(lpc::RATE)) + took
+            }
+        }
+    }
+
+    fn change(&mut self, speech: Vec<f32>) -> Result<Vec<f32>> {
+        let stop = self.stop;
+        match &mut self.engine {
+            Engine::Rvc => self
+                .rvc
+                .as_mut()
+                .context("RVC is not running")?
+                .change(speech, &|| stop.load(Ordering::Relaxed)),
+            Engine::Chip(chip) => Ok(chip.change(&speech)),
+        }
     }
 
     fn run(
@@ -137,22 +259,20 @@ impl<'a> Worker<'a> {
         let mut samples = Vec::new();
         while !stop.load(Ordering::Relaxed) {
             if let Some(new) = voices.try_iter().last() {
-                let same = (&new.model, &new.index) == (&voice.model, &voice.index);
-                *voice = new;
-                if same {
-                    self.rvc.set_manner(voice.manner)?;
+                if voice.same_voice(&new) {
+                    self.adjust(&new)?;
                 } else {
-                    self.load(voice)?;
+                    self.load(&new)?;
                     skip(&mut io.mic);
                 }
+                *voice = new;
                 let _ = events.send(PipelineEvent::VoiceReady);
             }
             if !speaking.load(Ordering::Relaxed) {
                 // The real voice is in use.
                 skip(&mut io.mic);
                 if std::mem::take(&mut active) {
-                    self.heard.clear();
-                    self.rvc.reset()?;
+                    self.reset()?;
                 }
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
@@ -168,8 +288,8 @@ impl<'a> Worker<'a> {
                 continue;
             }
             self.heard.extend(self.down.resample(&samples, false));
-            let piece = self.rvc.piece();
-            if self.heard.len() > 3 * piece {
+            let piece = self.piece();
+            if self.heard.len() > 3 * piece.max(lpc::FRAME * 4) {
                 // Something held it up; go on with what is said now.
                 log::debug!("skipping {} samples", self.heard.len() - piece);
                 self.heard.drain(..self.heard.len() - piece);
@@ -177,7 +297,7 @@ impl<'a> Worker<'a> {
             while self.heard.len() >= piece && !stop.load(Ordering::Relaxed) {
                 let speech: Vec<f32> = self.heard.drain(..piece).collect();
                 let started = Instant::now();
-                let sound = self.rvc.change(speech, &|| stop.load(Ordering::Relaxed))?;
+                let sound = self.change(speech)?;
                 let took = started.elapsed();
                 let sound = match &self.up {
                     Some(up) => up.resample(&sound, false),
@@ -188,12 +308,8 @@ impl<'a> Worker<'a> {
                 let speech = sound.iter().any(|s| s.abs() > 0.003);
                 if speech && reported.is_none_or(|last| last.elapsed() > Duration::from_secs(1)) {
                     reported = Some(Instant::now());
-                    // From the start of a piece until it is heard.
-                    let delay = Duration::from_millis(
-                        piece as u64 / 16
-                            + u64::from(BLEND_MS)
-                            + waiting as u64 * 1000 / u64::from(SAMPLE_RATE),
-                    ) + took;
+                    let delay = self.delay(piece, took)
+                        + Duration::from_millis(waiting as u64 * 1000 / u64::from(SAMPLE_RATE));
                     let _ = events.send(PipelineEvent::Delay(delay));
                 }
             }

@@ -54,9 +54,20 @@ impl Engine {
 pub struct ClassicVoice {
     pub engine: Engine,
     pub voice: String,
-    /// Semitones above the voice's own pitch.
+    /// Semitones above the voice's own pitch; for a live speech chip, above
+    /// the speaker's.
     #[serde(default)]
     pub pitch: f32,
+    /// For a speech chip: whether it changes speech while it is spoken
+    /// rather than saying typed or recognized text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
+}
+
+impl ClassicVoice {
+    pub fn is_live(&self) -> bool {
+        self.live && self.engine == Engine::Lpc
+    }
 }
 
 /// Speaks with whichever classic voice the parameters name.
@@ -182,6 +193,7 @@ mod tests {
                 engine,
                 voice: voice.into(),
                 pitch,
+                live: false,
             })),
             ..VoiceParams::default()
         }
@@ -260,6 +272,7 @@ mod listen {
                     engine: Engine::Lpc,
                     voice: chip.id.into(),
                     pitch: 0.0,
+                    live: false,
                 })),
                 ..VoiceParams::default()
             };

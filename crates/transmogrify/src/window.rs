@@ -1022,7 +1022,7 @@ fn start_pipeline(state: &State, engine: &AudioEngine) {
     let live = state.live_voice();
     engine.set_live(live.is_some());
     banner.set_action_name(Some("win.download-models"));
-    if live.is_some() && !rvc::installed(&root) {
+    if matches!(live, Some(LiveVoice::Rvc { .. })) && !rvc::installed(&root) {
         banner.set_title(&tr("RVC voices need a download"));
         banner.set_button_label(Some(&tr("Download…")));
         banner.set_action_name(Some("win.download-rvc"));

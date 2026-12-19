@@ -262,7 +262,11 @@ impl Preset {
     /// Whether the voice changes speech while it is spoken, and has no use
     /// for text.
     pub fn is_live(&self) -> bool {
-        matches!(self.voice, PresetVoice::Rvc { .. })
+        match &self.voice {
+            PresetVoice::Rvc { .. } => true,
+            PresetVoice::Classic(voice) => voice.is_live(),
+            _ => false,
+        }
     }
 }
 
@@ -671,20 +675,25 @@ impl PresetStore {
 
     /// The voice to change speech into, if the preset is of that kind.
     pub fn live_voice(&self, preset: &Preset) -> Option<LiveVoice> {
-        let PresetVoice::Rvc {
-            pitch,
-            expression,
-            tuning,
-        } = preset.voice
-        else {
-            return None;
-        };
-        let folder = self.folder(&preset.id);
-        Some(LiveVoice {
-            model: folder.join(RVC_FILE),
-            index: Some(folder.join(RVC_INDEX_FILE)).filter(|index| index.is_file()),
-            manner: tuning.manner(pitch, expression),
-        })
+        match &preset.voice {
+            PresetVoice::Rvc {
+                pitch,
+                expression,
+                tuning,
+            } => {
+                let folder = self.folder(&preset.id);
+                Some(LiveVoice::Rvc {
+                    model: folder.join(RVC_FILE),
+                    index: Some(folder.join(RVC_INDEX_FILE)).filter(|index| index.is_file()),
+                    manner: tuning.manner(*pitch, *expression),
+                })
+            }
+            PresetVoice::Classic(voice) if voice.is_live() => Some(LiveVoice::Chip {
+                chip: voice.voice.clone(),
+                pitch: voice.pitch,
+            }),
+            _ => None,
+        }
     }
 
     /// The voice that was active last time, if it still exists.
@@ -788,6 +797,7 @@ fn read_export(source: &Path) -> Result<Export> {
                 bail!("the voice file names a voice this version does not have");
             }
             voice.pitch = voice.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+            voice.live &= voice.engine == crate::classic::Engine::Lpc;
             None
         }
         PresetVoice::Rvc {
@@ -952,15 +962,26 @@ mod tests {
         let preset = store.create("Robot", voice(&source), 1.0, None).unwrap();
         assert!(preset.is_live() && store.selection(&preset).is_err());
         let live = store.live_voice(&store.load(&preset.id).unwrap()).unwrap();
-        assert!(live.model.is_file() && live.index.is_none());
-        assert_eq!((live.manner.pitch, live.manner.expression), (12.0, 1.6));
+        let LiveVoice::Rvc {
+            model,
+            index,
+            manner,
+        } = live
+        else {
+            panic!("not an RVC voice");
+        };
+        assert!(model.is_file() && index.is_none());
+        assert_eq!((manner.pitch, manner.expression), (12.0, 1.6));
 
         // Shared in one file, and taken out of the archive it came in.
         let file = store.dir.join("robot.voicepreset");
         store.export(&preset, &file).unwrap();
         assert!(PresetStore::inspect(&file).unwrap().is_live());
         let copy = store.import(&file).unwrap();
-        assert!(store.live_voice(&copy).unwrap().model.is_file());
+        let Some(LiveVoice::Rvc { model, .. }) = store.live_voice(&copy) else {
+            panic!("not an RVC voice");
+        };
+        assert!(model.is_file());
         let zip = store.dir.join("download.zip");
         let mut archive = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
         let options = zip::write::SimpleFileOptions::default();
@@ -978,6 +999,7 @@ mod tests {
             engine: crate::classic::Engine::Whackintalk,
             voice: "zarvox".into(),
             pitch: -3.0,
+            live: false,
         };
         let preset = store
             .create("Zarvox", NewVoice::Classic(voice.clone()), 1.0, None)
@@ -993,6 +1015,41 @@ mod tests {
         let file = store.dir.join("zarvox.voicepreset");
         store.export(&preset, &file).unwrap();
         assert_eq!(store.import(&file).unwrap().voice, preset.voice);
+        let _ = std::fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn live_speech_chips() {
+        let store = temp_store("chip");
+        let voice = crate::classic::ClassicVoice {
+            engine: crate::classic::Engine::Lpc,
+            voice: "tms5100".into(),
+            pitch: 2.0,
+            live: true,
+        };
+        let preset = store
+            .create("Speak", NewVoice::Classic(voice), 1.0, None)
+            .unwrap();
+        let preset = store.load(&preset.id).unwrap();
+        assert!(preset.is_live());
+        assert_eq!(
+            store.live_voice(&preset),
+            Some(LiveVoice::Chip {
+                chip: "tms5100".into(),
+                pitch: 2.0
+            })
+        );
+        // Only speech chips can be live.
+        let other = crate::classic::ClassicVoice {
+            engine: crate::classic::Engine::SharpVox,
+            voice: "paul".into(),
+            pitch: 0.0,
+            live: true,
+        };
+        let preset = store
+            .create("Paul", NewVoice::Classic(other), 1.0, None)
+            .unwrap();
+        assert!(!store.load(&preset.id).unwrap().is_live());
         let _ = std::fs::remove_dir_all(&store.dir);
     }
 

@@ -614,6 +614,20 @@ fn classic_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> a
     pitch.set_title(&tr("Pitch"));
     pitch.set_subtitle(&tr("Semitones above the voice’s own"));
     pitch.set_value(0.0);
+    let live = adw::SwitchRow::builder()
+        .title(tr("Change My Voice Live"))
+        .subtitle(tr("The chip says what you say, as you say it"))
+        .build();
+    live.connect_active_notify({
+        let pitch = pitch.clone();
+        move |live| {
+            pitch.set_subtitle(&if live.is_active() {
+                tr("Semitones above yours")
+            } else {
+                tr("Semitones above the voice’s own")
+            });
+        }
+    });
     let name = adw::EntryRow::builder().title(tr("Name")).build();
     let given_name: Rc<RefCell<String>> = Rc::default();
     let picture = picture_row(state, draft);
@@ -626,6 +640,7 @@ fn classic_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> a
     };
     let chosen = Rc::new({
         let (engine, voice_row, pitch) = (engine.clone(), voice_row.clone(), pitch.clone());
+        let live = live.clone();
         move || {
             let engine = engine();
             let voices = engine.voices();
@@ -634,6 +649,7 @@ fn classic_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> a
                 engine,
                 voice: id.to_string(),
                 pitch: pitch.value() as f32,
+                live: engine == Engine::Lpc && live.is_active(),
             })
         }
     });
@@ -659,7 +675,9 @@ fn classic_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> a
     let show_voices = {
         let (engine, voice_row, name_voice) =
             (engine.clone(), voice_row.clone(), name_voice.clone());
+        let live = live.clone();
         move || {
+            live.set_visible(engine() == Engine::Lpc);
             let voices = engine().voices();
             let names: Vec<&str> = voices.iter().map(|(_, name)| *name).collect();
             voice_row.set_model(Some(&gtk::StringList::new(&names)));
@@ -678,7 +696,9 @@ fn classic_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> a
     preview.connect_clicked({
         let (state, chosen) = (state.clone(), chosen.clone());
         move |_| {
-            if let Some(voice) = chosen() {
+            if let Some(mut voice) = chosen() {
+                // Live, it would follow the speaker; the preview says a line.
+                voice.live = false;
                 play_preview(
                     &state,
                     VoiceSelection {
@@ -717,6 +737,7 @@ fn classic_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> a
     let sound = boxed_list(&[
         engine_row.upcast_ref(),
         voice_row.upcast_ref(),
+        live.upcast_ref(),
         pitch.upcast_ref(),
     ]);
     let details = boxed_list(&[name.upcast_ref(), picture.upcast_ref()]);
