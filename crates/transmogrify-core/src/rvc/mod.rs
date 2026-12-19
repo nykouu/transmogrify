@@ -20,7 +20,9 @@ use graph::Shape;
 use torch::{Checkpoint, Value};
 
 pub(crate) use engine::ort;
-pub use engine::{Device, Listener, Manner, Runtime, Stream, Voice, BLEND_MS, FRAME};
+pub use engine::{
+    Device, Listener, Manner, Runtime, Stream, Voice, BLEND_MS, DEFAULT_TARGET, FRAME, TARGET_RANGE,
+};
 pub use index::Index;
 
 /// Files in the models folder.

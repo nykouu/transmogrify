@@ -36,10 +36,31 @@ const MIN_SPEECH_SECS: f32 = 0.2;
 /// pause, so its result is ready in time.
 const EAGER_SECS: f32 = 0.25;
 /// From this length on, a short pause ends the phrase…
-const LONG_PHRASE_SECS: f32 = 8.0;
-const SHORT_PAUSE_SECS: f32 = 0.22;
+const LONG_PHRASE_SECS: f32 = 10.0;
+const SHORT_PAUSE_SECS: f32 = 0.3;
 /// …and at this length it is cut at its quietest recent spot.
 const MAX_PHRASE_SECS: f32 = 15.0;
+
+/// Quiet microphones are made louder for listening, up to this many times,
+/// so that the loudest recent speech peaks here.
+const MAX_GAIN: f32 = 16.0;
+const SPEECH_PEAK: f32 = 0.3;
+/// How fast the loudest recent peak is forgotten, each window (about half
+/// in 20 s).
+const PEAK_MEMORY: f32 = 0.999;
+/// The microphone's noise is not made louder than this (-34 dB), so that
+/// it is not taken for speech.
+const NOISE_LEVEL: f32 = 0.02;
+/// How fast the noise level may rise, each window (about double in 10 s).
+const NOISE_RISE: f32 = 1.002;
+/// Sound this much louder than the noise (18 dB) is taken for speech even
+/// when the detector misses it, as it does short words in noise; the
+/// recognizer then decides whether it was.
+const LOUD_OVER_NOISE: f32 = 8.0;
+/// Audio after an early guess that is this much louder than the quietest
+/// moment of the phrase is a word the detector did not notice: the guess is
+/// made again.
+const STILL_SPEAKING: f32 = 3.0;
 
 /// Default silence after speech that ends a phrase.
 pub const DEFAULT_PAUSE_SECS: f32 = 0.6;
@@ -126,8 +147,13 @@ impl Transcriber {
         };
         if text.is_empty() && suspicious {
             let words = run(verbatim, samples, PADDING / 2);
-            // Noise can turn into a stray word, hardly into several.
-            return if words.contains(' ') { words } else { text };
+            // The main model often hears nothing in a single short word;
+            // noise can turn into a stray word too, but mostly a filler.
+            return if words.contains(' ') || !is_filler(&words) {
+                capitalized(&words)
+            } else {
+                text
+            };
         }
         if text.contains(|c: char| c.is_ascii_digit()) {
             let words = run(verbatim, samples, PADDING / 2);
@@ -135,6 +161,32 @@ impl Transcriber {
         }
         text
     }
+}
+
+/// Words that noise and breathing turn into, which are not worth saying on
+/// their own.
+fn is_filler(word: &str) -> bool {
+    const FILLERS: [&str; 16] = [
+        "", "oh", "uh", "um", "ah", "eh", "hm", "hmm", "mm", "a", "i", "the", "but", "and", "huh",
+        "er",
+    ];
+    let word = word
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    FILLERS.contains(&word.as_str())
+}
+
+/// The second recognizer writes in lower case, without a full stop.
+fn capitalized(words: &str) -> String {
+    let mut chars = words.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut text: String = first.to_uppercase().chain(chars).collect();
+    if !text.ends_with(['.', '?', '!']) {
+        text.push('.');
+    }
+    text
 }
 
 fn load_verbatim(models_root: &Path, threads: i32) -> Result<OfflineRecognizer> {
@@ -317,8 +369,14 @@ pub struct PhraseListener {
     endpointer: Endpointer,
     /// The phrase in progress, or the most recent audio between phrases.
     phrase: Vec<f32>,
-    /// Text recognized early, while waiting for the pause to end.
+    /// Text recognized early, while waiting for the pause to end, and how
+    /// much of the phrase it heard.
     eager: Option<(String, Option<Arc<Melody>>)>,
+    eager_length: usize,
+    /// The loudest recent window, and the noise between words, for making
+    /// quiet microphones louder.
+    peak: f32,
+    noise: f32,
 }
 
 impl PhraseListener {
@@ -331,7 +389,49 @@ impl PhraseListener {
             endpointer: Endpointer::new(),
             phrase: Vec::new(),
             eager: None,
+            eager_length: 0,
+            peak: 0.0,
+            noise: f32::MAX,
         })
+    }
+
+    /// Makes a window of a quiet microphone louder, as far as its loudest
+    /// recent sound allows. Returns whether it is much louder than the
+    /// noise.
+    fn level(&mut self, window: &mut [f32]) -> bool {
+        let peak = window.iter().fold(0f32, |p, s| p.max(s.abs()));
+        let level = (window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32).sqrt();
+        self.peak = (self.peak * PEAK_MEMORY).max(peak);
+        self.noise = (self.noise * NOISE_RISE).min(level.max(1e-7));
+        let gain = (SPEECH_PEAK / self.peak.max(1e-6))
+            .min(NOISE_LEVEL / self.noise)
+            .clamp(1.0, MAX_GAIN);
+        if gain > 1.0 {
+            window.iter_mut().for_each(|s| *s *= gain);
+        }
+        // Louder than the noise, and loud enough to be heard at all.
+        level > self.noise * LOUD_OVER_NOISE && level * gain > NOISE_LEVEL
+    }
+
+    /// Whether the audio after the early guess holds more than the pause:
+    /// a word the detector took for silence.
+    fn spoke_after_guess(&self) -> bool {
+        let level = |part: &[f32]| {
+            (part.iter().map(|s| s * s).sum::<f32>() / part.len().max(1) as f32).sqrt()
+        };
+        let after = &self.phrase[self.eager_length.min(self.phrase.len())..];
+        if after.len() < WINDOW {
+            return false;
+        }
+        // The quietest 100 ms of the phrase is the noise.
+        let quietest = self
+            .phrase
+            .chunks(STT_RATE as usize / 10)
+            .filter(|c| c.len() == STT_RATE as usize / 10)
+            .map(level)
+            .fold(f32::MAX, f32::min);
+        let loudest_after = after.chunks(WINDOW).map(level).fold(0.0, f32::max);
+        quietest < f32::MAX && loudest_after > quietest * STILL_SPEAKING
     }
 
     /// Recognizes the phrase so far, and keeps how it was said.
@@ -375,8 +475,11 @@ impl SpeechToText for PhraseListener {
         let mut heard = Vec::new();
         let (windows, rest) = incoming.as_chunks::<WINDOW>();
         for (index, window) in windows.iter().enumerate() {
+            let mut window = *window;
+            let loud = self.level(&mut window);
+            let window = &window;
             self.vad.accept_waveform(window);
-            let voice = self.vad.detected();
+            let voice = self.vad.detected() || loud;
             // Only the live state is used, not the detector's own segments.
             self.vad.clear();
             self.phrase.extend_from_slice(window);
@@ -399,12 +502,13 @@ impl SpeechToText for PhraseListener {
                 Step::Pausing => {
                     let heard = self.heard();
                     self.eager = Some(heard.clone());
+                    self.eager_length = self.phrase.len();
                     (heard.0, false, heard.1)
                 }
                 Step::Ended => {
                     let heard = match self.eager.take() {
-                        Some(heard) => heard,
-                        None => self.heard(),
+                        Some(heard) if !self.spoke_after_guess() => heard,
+                        _ => self.heard(),
                     };
                     self.phrase.clear();
                     (heard.0, true, heard.1)
@@ -481,6 +585,15 @@ mod tests {
     }
 
     #[test]
+    fn stray_words_are_told_from_real_ones() {
+        assert!(is_filler("uh"));
+        assert!(is_filler(" Oh. "));
+        assert!(!is_filler("no"));
+        assert_eq!(capitalized("left"), "Left.");
+        assert_eq!(capitalized("why?"), "Why?");
+    }
+
+    #[test]
     fn a_pause_ends_the_phrase() {
         let mut e = Endpointer::new();
         assert_eq!(feed(&mut e, false, 1.0), []);
@@ -502,8 +615,8 @@ mod tests {
     #[test]
     fn long_phrases_end_at_short_pauses_and_are_never_endless() {
         let mut e = Endpointer::new();
-        feed(&mut e, true, 9.0);
-        assert_eq!(feed(&mut e, false, 0.3), [Step::Ended]);
+        feed(&mut e, true, 11.0);
+        assert_eq!(feed(&mut e, false, 0.4), [Step::Pausing, Step::Ended]);
         let steps = feed(&mut e, true, 16.0);
         assert_eq!(steps[..2], [Step::Started, Step::TooLong]);
     }
@@ -514,5 +627,178 @@ mod tests {
         samples[60_800..64_000].fill(0.0);
         let cut = quietest_cut(&samples);
         assert!((60_800..64_000).contains(&cut), "{cut}");
+    }
+}
+
+#[cfg(test)]
+mod hearing {
+    use super::*;
+    use crate::tts::{VoiceModel, VoiceParams};
+
+    const SINGLE: &[&str] = &[
+        "Yes.", "No.", "Okay.", "Hi.", "Wait.", "Go.", "Thanks.", "Stop.", "Left.", "Right.",
+        "Help.", "Nice.",
+    ];
+    const UNCOMMON: &[&str] = &[
+        "Push the payload past the second checkpoint.",
+        "The quokka ate a kumquat.",
+        "Equip the plasma rifle and flank them.",
+        "Is the server lagging again?",
+        "Heal me, I'm low.",
+        "That was a sick headshot.",
+        "My ping is terrible tonight.",
+        "Drop the sniper and grab the rocket launcher.",
+    ];
+    const COMMON: &[&str] = &[
+        "I think we should go left at the next door.",
+        "Can you hear me now?",
+        "Please pass me the water bottle.",
+        "We need three more players before we start.",
+        "That was a really good game, thanks for playing.",
+        "Where did you put my keys?",
+    ];
+
+    fn words(text: &str) -> Vec<String> {
+        text.split_whitespace()
+            .map(|w| {
+                w.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_lowercase()
+            })
+            .filter(|w| !w.is_empty())
+            .collect()
+    }
+
+    fn errors(want: &[String], got: &[String]) -> usize {
+        let mut row: Vec<usize> = (0..=got.len()).collect();
+        for (i, w) in want.iter().enumerate() {
+            let mut prev = row[0];
+            row[0] = i + 1;
+            for (j, g) in got.iter().enumerate() {
+                let next = (row[j + 1] + 1)
+                    .min(row[j] + 1)
+                    .min(prev + usize::from(w != g));
+                prev = row[j + 1];
+                row[j + 1] = next;
+            }
+        }
+        row[got.len()]
+    }
+
+    /// Says phrases with built-in voices, quietly and normally, with a
+    /// little noise, and counts what the listener gets wrong:
+    /// `TRANSMOGRIFY_MODELS`.
+    #[test]
+    #[ignore]
+    fn what_is_heard() {
+        let models = std::path::PathBuf::from(std::env::var("TRANSMOGRIFY_MODELS").unwrap());
+        let transcriber = Arc::new(Transcriber::load(&models, 2).unwrap());
+        let mut voice = VoiceModel::Supertonic.load(&models, 2, false).unwrap();
+        let rate = voice.sample_rate();
+        let mut seed = 7u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 9) as f32 / (1 << 22) as f32 - 1.0
+        };
+        let mut report = String::new();
+        let hard = std::env::var_os("HEARING_HARD").is_some();
+        let conditions: &[(f32, f32, f32, &str)] = if hard {
+            &[
+                (0.5, 1.2, 0.02, "fast+noisy"),
+                (0.015, 1.2, 0.003, "fast+very quiet"),
+            ]
+        } else {
+            &[(0.5, 1.0, 0.002, "normal"), (0.04, 1.0, 0.002, "quiet")]
+        };
+        for &(level, speed, hiss, name) in conditions {
+            for (kind, phrases) in [
+                ("single", SINGLE),
+                ("uncommon", UNCOMMON),
+                ("common", COMMON),
+            ] {
+                let (mut wrong, mut total, mut missed, mut split) = (0, 0, 0, 0);
+                let mut listener = PhraseListener::load(&models, transcriber.clone()).unwrap();
+                for (n, phrase) in phrases.iter().enumerate() {
+                    if std::env::var("HEARING_ONLY").is_ok_and(|only| !phrase.contains(&only)) {
+                        continue;
+                    }
+                    let params = VoiceParams {
+                        speaker: (n % 6) as i32,
+                        speed,
+                        ..VoiceParams::default()
+                    };
+                    // Voices differ a little each time: keep what was said.
+                    let cache = std::env::var("HEARING_CACHE").ok().map(|dir| {
+                        std::path::Path::new(&dir).join(format!("{speed}-{kind}-{n}.wav"))
+                    });
+                    let said = match cache.as_ref().and_then(|c| crate::wav::read(c).ok()) {
+                        Some(audio) => audio.samples,
+                        None => {
+                            // Only clear speech is a fair test: what the
+                            // recognizer gets right when nothing is in the way.
+                            let mut best: Option<(usize, Vec<f32>)> = None;
+                            for _ in 0..12 {
+                                let said = voice.synthesize(phrase, &params).unwrap();
+                                let said = crate::utau::bank::resample(&said, rate, STT_RATE);
+                                let peak = said.iter().fold(0f32, |p, s| p.max(s.abs()));
+                                let sounding =
+                                    said.iter().filter(|s| s.abs() > peak * 0.05).count();
+                                if peak < 0.01 || sounding < STT_RATE as usize * 3 / 20 {
+                                    continue;
+                                }
+                                let wrong =
+                                    errors(&words(phrase), &words(&transcriber.transcribe(&said)));
+                                if best.as_ref().is_none_or(|(w, _)| wrong < *w) {
+                                    best = Some((wrong, said));
+                                }
+                                if wrong == 0 {
+                                    break;
+                                }
+                            }
+                            let Some((_, said)) = best else {
+                                println!("  (the voice could not say {phrase:?})");
+                                continue;
+                            };
+                            if let Some(cache) = &cache {
+                                crate::wav::write(cache, &said, STT_RATE).unwrap();
+                            }
+                            said
+                        }
+                    };
+                    let peak = said.iter().fold(0f32, |p, s| p.max(s.abs())).max(1e-6);
+                    let mut audio: Vec<f32> = vec![0.0; STT_RATE as usize];
+                    audio.extend(said.iter().map(|s| s / peak * level));
+                    audio.extend(vec![0.0; STT_RATE as usize * 3 / 2]);
+                    for s in &mut audio {
+                        *s += noise() * hiss;
+                    }
+                    let mut heard = Vec::new();
+                    for chunk in audio.chunks(320) {
+                        for h in listener.accept(STT_RATE, chunk) {
+                            if h.is_final && !h.text.is_empty() {
+                                heard.push(h.text);
+                            }
+                        }
+                    }
+                    let want = words(phrase);
+                    let got = words(&heard.join(" "));
+                    if heard.is_empty() {
+                        missed += 1;
+                    }
+                    if heard.len() > 1 {
+                        split += 1;
+                    }
+                    wrong += errors(&want, &got);
+                    total += want.len();
+                    if want != got {
+                        report.push_str(&format!("  [{name} {kind}] {phrase} -> {heard:?}\n"));
+                    }
+                }
+                report.push_str(&format!(
+                    "{name} {kind}: {:.0}% words wrong, {missed} missed, {split} split\n",
+                    wrong as f32 * 100.0 / total as f32
+                ));
+            }
+        }
+        println!("{report}");
     }
 }

@@ -6,9 +6,10 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use transmogrify_core::models::{models_dir, voice_installed};
 use transmogrify_core::presets::{
-    ActiveVoice, CloneEngine, Preset, PresetStore, PresetVoice, EXPORT_EXTENSION, EXPRESSION_RANGE,
-    MAX_PITCH,
+    ActiveVoice, CloneEngine, Preset, PresetStore, PresetVoice, RvcTuning, EXPORT_EXTENSION,
+    EXPRESSION_RANGE, MAX_PITCH,
 };
+use transmogrify_core::rvc::TARGET_RANGE;
 use transmogrify_core::tts::VoiceModel;
 
 use crate::i18n::tr;
@@ -382,13 +383,37 @@ fn edit(state: &Rc<State>, id: &str) {
         _ => None,
     };
     let manner = match preset.voice {
-        PresetVoice::Rvc { pitch, expression } | PresetVoice::Utau { pitch, expression } => {
+        PresetVoice::Rvc {
+            pitch, expression, ..
+        }
+        | PresetVoice::Utau { pitch, expression } => {
             let rows = manner_rows(pitch, expression);
             if matches!(preset.voice, PresetVoice::Utau { .. }) {
                 rows.0.set_subtitle(&utau_pitch_hint());
             }
             list.append(&rows.0);
             list.append(&rows.1);
+            Some(rows)
+        }
+        _ => None,
+    };
+    // Voices with no pitch of their own are moved after they speak.
+    let plain_pitch = preset.has_pitch_setting().then(|| {
+        let limit = f64::from(MAX_PITCH);
+        let row = adw::SpinRow::with_range(-limit, limit, 1.0);
+        row.set_title(&tr("Pitch"));
+        row.set_subtitle(&tr("Semitones higher or lower"));
+        row.set_value(f64::from(preset.pitch));
+        list.append(&row);
+        row
+    });
+    // More of how an RVC voice sounds, in a list of its own.
+    let sound = match preset.voice {
+        PresetVoice::Rvc { tuning, .. } => {
+            let rows = TuningRows::new(tuning, state.store.has_index(&preset.id));
+            if let Some((pitch, _)) = &manner {
+                rows.follow_pitch_row(pitch);
+            }
             Some(rows)
         }
         _ => None,
@@ -456,7 +481,18 @@ fn edit(state: &Rc<State>, id: &str) {
     header.pack_end(&save);
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&list));
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&list);
+    if let Some(rows) = &sound {
+        list.set_margin_bottom(12);
+        content.append(&rows.list);
+    }
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&content)
+        .build();
+    toolbar.set_content(Some(&scroller));
     dialog.set_child(Some(&toolbar));
 
     save.connect_clicked({
@@ -480,11 +516,18 @@ fn edit(state: &Rc<State>, id: &str) {
             if let (Some(row), PresetVoice::Classic(voice)) = (&classic_pitch, &mut edited.voice) {
                 voice.pitch = row.value() as f32;
             }
+            if let Some(row) = &plain_pitch {
+                edited.pitch = row.value() as f32;
+            }
             if let Some((pitch, expression)) = &manner {
                 let (pitch, expression) = (pitch.value() as f32, expression.value() as f32);
                 edited.voice = match edited.voice {
                     PresetVoice::Utau { .. } => PresetVoice::Utau { pitch, expression },
-                    _ => PresetVoice::Rvc { pitch, expression },
+                    _ => PresetVoice::Rvc {
+                        pitch,
+                        expression,
+                        tuning: sound.as_ref().map(TuningRows::tuning).unwrap_or_default(),
+                    },
                 };
             }
             if let Err(err) = state.store.save(&edited) {
@@ -503,6 +546,117 @@ fn edit(state: &Rc<State>, id: &str) {
         }
     });
     dialog.present(Some(&state.widgets.window));
+}
+
+/// The rows for [`RvcTuning`], in a list of their own.
+struct TuningRows {
+    list: gtk::ListBox,
+    automatic: adw::SwitchRow,
+    target: adw::SpinRow,
+    index: adw::SpinRow,
+    protect: adw::SpinRow,
+    volume: adw::SpinRow,
+}
+
+impl TuningRows {
+    fn new(tuning: RvcTuning, has_index: bool) -> Self {
+        let percent = |title: String, subtitle: String, value: f32| {
+            let row = adw::SpinRow::with_range(0.0, 100.0, 5.0);
+            row.set_title(&title);
+            row.set_subtitle(&subtitle);
+            row.set_value((f64::from(value) * 100.0).round());
+            row
+        };
+        let automatic = adw::SwitchRow::builder()
+            .title(tr("Automatic Pitch"))
+            .subtitle(tr("Moves your usual pitch to the target, whoever speaks"))
+            .active(tuning.automatic)
+            .build();
+        let (low, high) = TARGET_RANGE;
+        let target = adw::SpinRow::with_range(f64::from(low), f64::from(high), 5.0);
+        target.set_title(&tr("Target Pitch (Hz)"));
+        target.set_subtitle(&tr("About 110 for a deep voice, 220 for a high one"));
+        target.set_value(f64::from(tuning.target).round());
+        automatic
+            .bind_property("active", &target, "sensitive")
+            .sync_create()
+            .build();
+        let index = percent(
+            // Translators: % is for the percent the row is set in.
+            tr("Index Strength (%)"),
+            if has_index {
+                tr("How much the voice’s index shapes the sound. More sounds closer to the voice, less is clearer")
+            } else {
+                tr("This voice has no index")
+            },
+            tuning.index,
+        );
+        index.set_sensitive(has_index);
+        let protect = percent(
+            tr("Consonant Protection (%)"),
+            tr("Keeps sounds like s, f and t clear by using less of the index for them"),
+            tuning.protect,
+        );
+        protect.set_sensitive(has_index);
+        let volume = percent(
+            tr("Follow My Volume (%)"),
+            tr("How much the voice gets louder and quieter as you do"),
+            tuning.volume,
+        );
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .margin_bottom(24)
+            .margin_start(18)
+            .margin_end(18)
+            .build();
+        for row in [
+            automatic.upcast_ref::<gtk::Widget>(),
+            target.upcast_ref(),
+            index.upcast_ref(),
+            protect.upcast_ref(),
+            volume.upcast_ref(),
+        ] {
+            list.append(row);
+        }
+        Self {
+            list,
+            automatic,
+            target,
+            index,
+            protect,
+            volume,
+        }
+    }
+
+    /// Makes the Pitch row say what it is added to.
+    fn follow_pitch_row(&self, pitch: &adw::SpinRow) {
+        let manual = pitch.subtitle().map(|s| s.to_string()).unwrap_or_default();
+        let set = {
+            let pitch = pitch.clone();
+            move |automatic: bool| {
+                pitch.set_subtitle(&if automatic {
+                    tr("Semitones above the target pitch")
+                } else {
+                    manual.clone()
+                });
+            }
+        };
+        set(self.automatic.is_active());
+        self.automatic
+            .connect_active_notify(move |row| set(row.is_active()));
+    }
+
+    fn tuning(&self) -> RvcTuning {
+        RvcTuning {
+            automatic: self.automatic.is_active(),
+            target: self.target.value() as f32,
+            index: self.index.value() as f32 / 100.0,
+            protect: self.protect.value() as f32 / 100.0,
+            volume: self.volume.value() as f32 / 100.0,
+        }
+        .clamped()
+    }
 }
 
 /// How an RVC voice follows the speaker: pitch and expression.

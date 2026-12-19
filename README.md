@@ -83,6 +83,17 @@ has one.
 - **Pitch** matters most. Voices sound rough far from the pitch they were made
   with: try 12 if the voice is much higher than yours, −12 if much lower.
 - **Expression** is how much the pitch moves compared to yours.
+- **Edit…** on the voice's card has more:
+  - **Automatic Pitch** moves your usual pitch (over the last few seconds) to
+    a **Target Pitch** in Hz, so the voice sits where it sounds best whoever
+    speaks; **Pitch** then counts from the target.
+  - **Index Strength** is how much the voice's index shapes the sound (70 %
+    by default): more sounds closer to the voice, less is clearer.
+  - **Consonant Protection** uses less of the index for sounds like s, f and
+    t, which keeps them clear (67 % by default).
+  - **Follow My Volume** makes the voice louder and quieter as you are,
+    syllable by syllable, while it keeps its own usual loudness.
+- Switching back to one of the last three RVC voices you used is immediate.
 - While an RVC voice is active, speech recognition is not loaded, so there is no
   transcript, and typed text and quick phrases cannot be spoken.
 
@@ -214,6 +225,15 @@ needed too.
 8. `Ctrl+M` mutes, `Ctrl+Q` quits. Closing the window keeps the virtual
    microphone running; launch the app again, or click the tray icon, to bring
    the window back.
+
+Cloned, built-in and online voices have a **Pitch** too, in **Edit…** on
+their card: the voice is moved up or down after it has spoken a sentence, so
+it starts a little later.
+
+Quiet microphones are made louder for speech recognition, as far as their
+noise allows, and short words the voice detector misses are still heard if
+they stand out from the noise. If phrases are cut off while you hesitate,
+make the pause that ends a sentence longer in Preferences.
 
 **Preferences** (`Ctrl+,`) has start at login, the tray icon, the microphone
 choice, how long a pause ends a sentence, Light Mode (faster, slightly rougher

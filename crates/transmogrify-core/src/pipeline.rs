@@ -802,15 +802,29 @@ impl Speaker {
         let key = (selection.model, params.light);
         let mut backend = self.backends.remove(&key).context("no voice model")?;
         let mut wanted = true;
-        let result = backend.stream(text, &params, &mut |samples| {
-            wanted = if samples.is_empty() {
-                // Nothing new, but the sink may want to play or stop.
-                sink(self, &[])
-            } else {
-                sink(self, &resampler.resample(samples, false))
-            };
-            wanted
-        });
+        let result = if params.pitch.abs() >= 0.01 {
+            // The pitch is moved a sentence at a time.
+            let mut said = Vec::new();
+            let result = backend.stream(text, &params, &mut |samples| {
+                said.extend_from_slice(samples);
+                true
+            });
+            if result.is_ok() {
+                let moved = crate::utau::render::repitch(&said, rate, params.pitch);
+                wanted = sink(self, &resampler.resample(&moved, false));
+            }
+            result
+        } else {
+            backend.stream(text, &params, &mut |samples| {
+                wanted = if samples.is_empty() {
+                    // Nothing new, but the sink may want to play or stop.
+                    sink(self, &[])
+                } else {
+                    sink(self, &resampler.resample(samples, false))
+                };
+                wanted
+            })
+        };
         self.backends.insert(key, backend);
         result?;
         // A little silence pushes the last samples out.

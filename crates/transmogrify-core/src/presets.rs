@@ -101,6 +101,9 @@ pub enum PresetVoice {
         /// How far the pitch moves, compared to the speaker's.
         #[serde(default = "default_expression")]
         expression: f32,
+        /// The rest of how the voice sounds.
+        #[serde(default)]
+        tuning: RvcTuning,
     },
     /// The UTAU voicebank stored beside the preset, which sings what was
     /// said or typed.
@@ -133,6 +136,71 @@ fn default_expression() -> f32 {
     DEFAULT_EXPRESSION
 }
 
+/// More of how an RVC voice sounds; see [`Manner`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RvcTuning {
+    /// Whether the speaker's usual pitch is moved to `target` (Hz).
+    pub automatic: bool,
+    pub target: f32,
+    /// How much of the voice's index is used (0 to 1).
+    pub index: f32,
+    /// How much less of it is used for consonants (0 to 1).
+    pub protect: f32,
+    /// How much the loudness follows the speaker's (0 to 1).
+    pub volume: f32,
+}
+
+impl Default for RvcTuning {
+    fn default() -> Self {
+        let manner = Manner::default();
+        Self {
+            automatic: manner.automatic,
+            target: manner.target,
+            index: manner.index,
+            protect: manner.protect,
+            volume: manner.volume,
+        }
+    }
+}
+
+impl RvcTuning {
+    /// Keeps every value in its range.
+    pub fn clamped(self) -> Self {
+        let (low, high) = rvc::TARGET_RANGE;
+        let unit = |value: f32| {
+            if value.is_finite() {
+                value.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        Self {
+            automatic: self.automatic,
+            target: if self.target.is_finite() {
+                self.target.clamp(low, high)
+            } else {
+                rvc::DEFAULT_TARGET
+            },
+            index: unit(self.index),
+            protect: unit(self.protect),
+            volume: unit(self.volume),
+        }
+    }
+
+    pub fn manner(self, pitch: f32, expression: f32) -> Manner {
+        Manner {
+            pitch,
+            expression,
+            automatic: self.automatic,
+            target: self.target,
+            index: self.index,
+            protect: self.protect,
+            volume: self.volume,
+        }
+    }
+}
+
 /// What [`PresetVoice::Rvc`] may be set to.
 pub const MAX_PITCH: f32 = 24.0;
 pub const EXPRESSION_RANGE: (f32, f32) = (0.5, 2.5);
@@ -146,6 +214,10 @@ pub struct Preset {
     pub voice: PresetVoice,
     #[serde(default = "default_speed")]
     pub speed: f32,
+    /// Semitones higher, for voices that have no pitch setting of their own
+    /// (cloned, built-in and online ones).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pitch: f32,
     /// For cloned voices.
     #[serde(default, skip_serializing_if = "CloneEngine::is_automatic")]
     pub engine: CloneEngine,
@@ -161,7 +233,19 @@ fn default_speed() -> f32 {
     1.0
 }
 
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
 impl Preset {
+    /// Whether [`Preset::pitch`] applies: the voice has no pitch of its own.
+    pub fn has_pitch_setting(&self) -> bool {
+        matches!(
+            self.voice,
+            PresetVoice::Cloned | PresetVoice::Builtin { .. } | PresetVoice::Cloud(_)
+        )
+    }
+
     /// The model the voice needs, as exported voices state it: the one for
     /// the processor if there is a choice.
     fn model_id(&self) -> &'static str {
@@ -272,6 +356,11 @@ impl PresetStore {
         Self { dir }
     }
 
+    /// Whether an RVC voice has an index.
+    pub fn has_index(&self, id: &str) -> bool {
+        self.folder(id).join(RVC_INDEX_FILE).is_file()
+    }
+
     /// Whether a voicebank voice sings with a DiffSinger voicebank.
     pub fn is_diffsinger(&self, id: &str) -> bool {
         crate::diffsinger::is_bank(&self.folder(id).join(VOICEBANK_DIR))
@@ -355,7 +444,11 @@ impl PresetStore {
                 } => {
                     let (file, beside) = (folder.join(RVC_FILE), folder.join(RVC_INDEX_FILE));
                     rvc::install(model, index, &file, &beside)?;
-                    PresetVoice::Rvc { pitch, expression }
+                    PresetVoice::Rvc {
+                        pitch,
+                        expression,
+                        tuning: RvcTuning::default(),
+                    }
                 }
                 NewVoice::Utau {
                     bank,
@@ -377,6 +470,7 @@ impl PresetStore {
                 name: name.to_string(),
                 voice,
                 speed,
+                pitch: 0.0,
                 engine: CloneEngine::Automatic,
                 icon,
                 music: None,
@@ -545,6 +639,9 @@ impl PresetStore {
             speed: preset.speed,
             ..VoiceParams::default()
         };
+        if preset.has_pitch_setting() {
+            params.pitch = preset.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+        }
         match preset.voice {
             PresetVoice::Cloned => {
                 let clip = ReferenceClip::read(&self.folder(&preset.id).join(SAMPLE_FILE))?;
@@ -574,14 +671,19 @@ impl PresetStore {
 
     /// The voice to change speech into, if the preset is of that kind.
     pub fn live_voice(&self, preset: &Preset) -> Option<LiveVoice> {
-        let PresetVoice::Rvc { pitch, expression } = preset.voice else {
+        let PresetVoice::Rvc {
+            pitch,
+            expression,
+            tuning,
+        } = preset.voice
+        else {
             return None;
         };
         let folder = self.folder(&preset.id);
         Some(LiveVoice {
             model: folder.join(RVC_FILE),
             index: Some(folder.join(RVC_INDEX_FILE)).filter(|index| index.is_file()),
-            manner: Manner { pitch, expression },
+            manner: tuning.manner(pitch, expression),
         })
     }
 
@@ -655,6 +757,11 @@ fn read_export(source: &Path) -> Result<Export> {
         bail!("the voice has no name");
     }
     preset.speed = preset.speed.clamp(0.5, 2.0);
+    preset.pitch = if preset.pitch.is_finite() {
+        preset.pitch.clamp(-MAX_PITCH, MAX_PITCH)
+    } else {
+        0.0
+    };
     preset.music = None;
 
     let sample = match preset.voice {
@@ -686,7 +793,9 @@ fn read_export(source: &Path) -> Result<Export> {
         PresetVoice::Rvc {
             ref mut pitch,
             ref mut expression,
+            ref mut tuning,
         } => {
+            *tuning = tuning.clamped();
             if archive.by_name(RVC_FILE).is_err() {
                 bail!("the voice file has no RVC voice");
             }

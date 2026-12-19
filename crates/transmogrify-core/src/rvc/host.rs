@@ -81,6 +81,10 @@ impl Request {
                 put_number(out, 2)?;
                 put_float(out, manner.pitch)?;
                 put_float(out, manner.expression)?;
+                put_number(out, u32::from(manner.automatic))?;
+                for value in [manner.target, manner.index, manner.protect, manner.volume] {
+                    put_float(out, value)?;
+                }
             }
             Self::Piece(samples) => {
                 put_number(out, 3)?;
@@ -100,6 +104,11 @@ impl Request {
             2 => Self::Manner(Manner {
                 pitch: get_float(input)?,
                 expression: get_float(input)?,
+                automatic: get_number(input)? == 1,
+                target: get_float(input)?,
+                index: get_float(input)?,
+                protect: get_float(input)?,
+                volume: get_float(input)?,
             }),
             3 => Self::Piece(get_sound(input)?),
             4 => Self::Reset,
@@ -253,10 +262,7 @@ impl Host {
             voice: None,
             kept: Vec::new(),
             blocks,
-            manner: Manner {
-                pitch: 0.0,
-                expression: 1.0,
-            },
+            manner: Manner::default(),
         }
     }
 
@@ -567,6 +573,11 @@ mod tests {
             Request::Manner(Manner {
                 pitch: -12.0,
                 expression: 1.6,
+                automatic: true,
+                target: 210.0,
+                index: 0.5,
+                protect: 0.4,
+                volume: 0.8,
             }),
             Request::Piece(vec![0.5, -1.0]),
             Request::Reset,

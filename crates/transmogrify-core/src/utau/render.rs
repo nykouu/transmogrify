@@ -349,9 +349,47 @@ fn stretch(
     out
 }
 
+/// Speech at `rate` with its pitch moved by `semitones`, keeping its length
+/// and the shape of its sounds (formants): each pulse of the voice is
+/// spaced out or closed up, as UTAU banks are.
+pub fn repitch(sound: &[f32], rate: u32, semitones: f32) -> Vec<f32> {
+    if semitones.abs() < 0.01 || sound.is_empty() {
+        return sound.to_vec();
+    }
+    let higher = (semitones / 12.0).exp2();
+    let at_rate = super::bank::resample(sound, rate, RATE);
+    let whole = Entry {
+        file: std::path::PathBuf::new(),
+        offset: 0.0,
+        consonant: 0.0,
+        cutoff: 0.0,
+        preutterance: 0.0,
+        overlap: 0.0,
+    };
+    let voiced = pulses(&at_rate).voiced;
+    let target = |t: usize| voiced.get(t / FRAME).map_or(0.0, |hz| hz * higher);
+    let moved = stretch(&at_rate, &whole, at_rate.len(), &target);
+    let mut out = super::bank::resample(&moved, RATE, rate);
+    out.resize(sound.len(), 0.0);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repitching_keeps_the_length() {
+        let sound = voice(150.0, 1.0);
+        let up = repitch(&sound, RATE, 7.0);
+        assert_eq!(up.len(), sound.len());
+        let hz = pitch::median(&pitch::track(&up, RATE, FRAME)).unwrap();
+        let wanted = 150.0 * (7.0f32 / 12.0).exp2();
+        assert!((hz / wanted - 1.0).abs() < 0.04, "{hz} Hz");
+        let down = repitch(&voice(200.0, 1.0), RATE, -12.0);
+        let hz = pitch::median(&pitch::track(&down, RATE, FRAME)).unwrap();
+        assert!((hz / 100.0 - 1.0).abs() < 0.04, "{hz} Hz");
+    }
 
     fn voice(hz: f32, seconds: f32) -> Vec<f32> {
         (0..(seconds * RATE as f32) as usize)

@@ -34,10 +34,6 @@ const FADE: usize = 4;
 const SEARCH: usize = 1;
 /// Delay the blending adds, in milliseconds.
 pub const BLEND_MS: u32 = (FADE + SEARCH) as u32 * 10;
-/// How much of the index is used, and how much of that where there is no
-/// pitch; more makes consonants indistinct.
-const CLOSE: f32 = 0.7;
-const SPARED: f32 = 0.33;
 /// Nothing is made while the microphone has been quieter than this (-56 dB)
 /// for half a second.
 const SILENCE: f32 = 0.0016;
@@ -454,11 +450,45 @@ impl Voice {
 /// What can be changed while a voice is in use.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Manner {
-    /// Semitones higher.
+    /// Semitones higher: than the speaker, or than `target` if `automatic`.
     pub pitch: f32,
     /// How far the pitch moves, compared to the speaker's.
     pub expression: f32,
+    /// Whether the speaker's usual pitch is moved to `target` (Hz), whoever
+    /// speaks.
+    pub automatic: bool,
+    pub target: f32,
+    /// How much of the index is used (0 to 1); more sounds more like the
+    /// voice, less is clearer.
+    pub index: f32,
+    /// How much less of the index is used where there is no pitch, keeping
+    /// consonants distinct (0 to 1).
+    pub protect: f32,
+    /// How much the loudness follows the speaker's, syllable by syllable
+    /// (0 to 1).
+    pub volume: f32,
 }
+
+impl Default for Manner {
+    fn default() -> Self {
+        Self {
+            pitch: 0.0,
+            expression: 1.0,
+            automatic: false,
+            target: DEFAULT_TARGET,
+            index: DEFAULT_INDEX,
+            protect: DEFAULT_PROTECT,
+            volume: 0.0,
+        }
+    }
+}
+
+/// Where automatic pitch puts the speaker's usual pitch by default, in Hz:
+/// between low and high voices.
+pub const DEFAULT_TARGET: f32 = 160.0;
+pub const TARGET_RANGE: (f32, f32) = (60.0, 600.0);
+pub const DEFAULT_INDEX: f32 = 0.7;
+pub const DEFAULT_PROTECT: f32 = 0.67;
 
 /// What has been said so far, as far as it still matters.
 pub struct Stream {
@@ -476,6 +506,11 @@ pub struct Stream {
     /// The speaker's usual pitch (logarithm), and frames it is based on.
     usual: f32,
     known: f32,
+    /// The usual loudness of speech heard and made (logarithms), and frames
+    /// it is based on.
+    loud_heard: f32,
+    loud_made: f32,
+    loud_known: f32,
     silent: bool,
 }
 
@@ -500,6 +535,9 @@ impl Stream {
             held: vec![0.0; FADE * hop],
             usual: 0.0,
             known: 0.0,
+            loud_heard: 0.0,
+            loud_made: 0.0,
+            loud_known: 0.0,
             silent: true,
         }
     }
@@ -526,9 +564,69 @@ impl Stream {
         } else {
             let sound = self.make(listener, voice, manner)?;
             let fits = !std::mem::take(&mut self.silent);
-            (sound[LEAD * hop..].to_vec(), fits)
+            let mut sound = sound[LEAD * hop..].to_vec();
+            if manner.volume > 0.0 {
+                self.follow(&mut sound, hop, block, manner.volume.min(1.0));
+            }
+            (sound, fits)
         };
         Ok(self.join(&sound, hop, block, fits))
+    }
+
+    /// Makes the loudness of `sound` (from the end of the frames heard, less
+    /// the blending) rise and fall as the speaker's did, by `amount`, while
+    /// each keeps its own usual loudness.
+    fn follow(&mut self, sound: &mut [f32], hop: usize, block: usize, amount: f32) {
+        let frames = sound.len() / hop;
+        let first = READ - (FADE + SEARCH + block);
+        let level = |samples: &[f32]| {
+            let power = samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32;
+            power.sqrt().max(1e-5).ln()
+        };
+        // Loudness of each frame, over three frames, in and out.
+        let heard: Vec<f32> = (0..frames)
+            .map(|k| {
+                let at = (first + k).saturating_sub(1);
+                let end = (first + k + 2).min(READ);
+                level(&self.audio[at * FRAME..end * FRAME])
+            })
+            .collect();
+        let made: Vec<f32> = (0..frames)
+            .map(|k| {
+                let at = k.saturating_sub(1) * hop;
+                let end = ((k + 2) * hop).min(sound.len());
+                level(&sound[at..end])
+            })
+            .collect();
+        // The usual loudness of speech, in and out; only the new frames
+        // count, once.
+        for k in frames.saturating_sub(block)..frames {
+            if heard[k] > SILENCE.ln() {
+                self.loud_known = (self.loud_known + 1.0).min(USUAL_FRAMES);
+                self.loud_heard += (heard[k] - self.loud_heard) / self.loud_known;
+                self.loud_made += (made[k] - self.loud_made) / self.loud_known;
+            }
+        }
+        if self.loud_known < 1.0 {
+            return;
+        }
+        let gains: Vec<f32> = heard
+            .iter()
+            .zip(&made)
+            .map(|(heard, made)| {
+                let change = (heard - self.loud_heard) - (made - self.loud_made);
+                // At most 4 times louder, or quieter down to silence.
+                (change * amount).min(4f32.ln()).exp()
+            })
+            .collect();
+        // Gains change smoothly from the middle of a frame to the next.
+        for (n, sample) in sound.iter_mut().enumerate() {
+            let at = (n as f32 / hop as f32 - 0.5).max(0.0);
+            let k = (at as usize).min(frames - 1);
+            let next = (k + 1).min(frames - 1);
+            let part = at - k as f32;
+            *sample *= gains[k] + (gains[next] - gains[k]) * part;
+        }
     }
 
     fn take(&mut self, samples: &[f32], block: usize, hop: usize) {
@@ -562,7 +660,11 @@ impl Stream {
         }
         let first = READ - heard.len();
         let (lowest, highest) = PITCH_RANGE;
-        let higher = (manner.pitch / 12.0).exp2();
+        let mut higher = (manner.pitch / 12.0).exp2();
+        if manner.automatic && self.known > 0.0 {
+            let (low, high) = TARGET_RANGE;
+            higher *= manner.target.clamp(low, high) / self.usual.exp();
+        }
         for (n, hz) in heard.iter().enumerate() {
             let at = first + n;
             self.pitch[at] = if *hz > 0.0 && self.known > 0.0 {
@@ -606,7 +708,9 @@ impl Stream {
                 match &close {
                     Some(close) => {
                         let pitched = !voice.pitched || self.pitch[frame] > 0.0;
-                        let share = CLOSE * if pitched { 1.0 } else { SPARED };
+                        let index = manner.index.clamp(0.0, 1.0);
+                        let protect = manner.protect.clamp(0.0, 1.0);
+                        let share = index * if pitched { 1.0 } else { 1.0 - protect };
                         let mix = heard.iter().zip(close);
                         feats.extend(mix.map(|(heard, close)| heard + (close - heard) * share));
                     }
@@ -814,6 +918,7 @@ mod tests {
         let manner = Manner {
             pitch: 12.0,
             expression: 1.0,
+            ..Manner::default()
         };
         let speech = crate::wav::read(&var("RVC_SPEECH")).unwrap().samples;
         let mut stream = Stream::new(&voice);
@@ -826,6 +931,107 @@ mod tests {
             );
         }
         crate::wav::write(&var("RVC_OUT"), &all, voice.rate()).unwrap();
+    }
+
+    /// Automatic pitch moves a steady 120 Hz voice to the target, and the
+    /// pitch setting moves it from there: RVC_MODELS, RVC_VOICE.
+    #[test]
+    #[ignore = "needs models"]
+    fn automatic_pitch_reaches_the_target() {
+        let var = |name: &str| std::path::PathBuf::from(std::env::var_os(name).unwrap());
+        let models = var("RVC_MODELS");
+        let runtime = Runtime::load(
+            &super::super::library(&models),
+            super::super::host::device(),
+        )
+        .unwrap();
+        let mut listener = Listener::load(&runtime, &models).unwrap();
+        let voice =
+            Voice::load(&runtime, &mut listener, &models, &var("RVC_VOICE"), None, 8).unwrap();
+        for (pitch, wanted) in [(0.0, 240.0), (-12.0, 120.0)] {
+            let manner = Manner {
+                pitch,
+                expression: 1.0,
+                automatic: true,
+                target: 240.0,
+                ..Manner::default()
+            };
+            let mut stream = Stream::new(&voice);
+            let mut at = 0usize;
+            for _ in 0..60 {
+                let piece: Vec<f32> = (0..8 * FRAME)
+                    .map(|n| {
+                        let t = (at + n) as f32 / 16_000.0;
+                        (1..6)
+                            .map(|k| {
+                                (t * 120.0 * k as f32 * std::f32::consts::TAU).sin() / k as f32
+                            })
+                            .sum::<f32>()
+                            * 0.2
+                    })
+                    .collect();
+                at += piece.len();
+                stream.take(&piece, 8, voice.shape.hop());
+                stream.hear(&mut listener, &voice, manner).unwrap();
+            }
+            let heard: Vec<f32> = stream.pitch[READ - 20..READ - 2].to_vec();
+            let mean = heard.iter().sum::<f32>() / heard.len() as f32;
+            assert!((mean / wanted - 1.0).abs() < 0.03, "{pitch}: {heard:?}");
+        }
+    }
+
+    /// Made sound gets louder where the speaker did, and only there.
+    #[test]
+    fn loudness_follows_the_speaker() {
+        let (hop, block) = (480, 8);
+        let mut stream = Stream {
+            audio: vec![0.0; READ * FRAME],
+            pitch: vec![0.0; READ],
+            turns: vec![0.0; READ + 1],
+            shaping: Vec::new(),
+            hiss: Vec::new(),
+            noise: Noise(1),
+            held: vec![0.0; FADE * hop],
+            usual: 0.0,
+            known: 0.0,
+            loud_heard: 0.0,
+            loud_made: 0.0,
+            loud_known: 0.0,
+            silent: true,
+        };
+        let frames = FADE + SEARCH + block;
+        let steady = |stream: &mut Stream, louder: bool| {
+            for (n, sample) in stream.audio.iter_mut().enumerate() {
+                let frame = n / FRAME;
+                let level = if louder && frame >= READ - 4 {
+                    0.2
+                } else {
+                    0.05
+                };
+                *sample = level * if n % 2 == 0 { 1.0 } else { -1.0 };
+            }
+            let mut sound: Vec<f32> = (0..frames * hop)
+                .map(|n| 0.3 * if n % 2 == 0 { 1.0 } else { -1.0 })
+                .collect();
+            stream.follow(&mut sound, hop, block, 1.0);
+            sound
+        };
+        // Learning the usual loudness first: nothing changes.
+        for _ in 0..20 {
+            let sound = steady(&mut stream, false);
+            assert!(sound.iter().all(|s| (s.abs() - 0.3).abs() < 0.01));
+        }
+        let sound = steady(&mut stream, true);
+        let start = sound[hop..2 * hop]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0, f32::max);
+        let end = sound[(frames - 1) * hop..]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0, f32::max);
+        assert!((start - 0.3).abs() < 0.02, "{start}");
+        assert!(end > 0.9, "{end}");
     }
 
     /// Pieces of one steady tone join without a seam.
@@ -843,6 +1049,9 @@ mod tests {
             held: vec![0.0; FADE * hop],
             usual: 0.0,
             known: 0.0,
+            loud_heard: 0.0,
+            loud_made: 0.0,
+            loud_known: 0.0,
             silent: true,
         };
         let mut all = Vec::new();

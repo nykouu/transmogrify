@@ -58,6 +58,9 @@ pub struct VoiceParams {
     pub speaker: i32,
     /// Speaking rate; 1.0 is the model's normal speed.
     pub speed: f32,
+    /// Semitones higher, moved after the voice has spoken; for voices that
+    /// have no pitch of their own.
+    pub pitch: f32,
     /// Voice to clone, for backends that support cloning. `None` uses the
     /// backend's default voice.
     pub reference: Option<Arc<ReferenceClip>>,
@@ -82,6 +85,7 @@ impl Default for VoiceParams {
         Self {
             speaker: 0,
             speed: 1.0,
+            pitch: 0.0,
             reference: None,
             steps: None,
             light: false,
