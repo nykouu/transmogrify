@@ -11,7 +11,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 
 use super::bank::Bank;
-use crate::spoken::EXTRA_LEXICON;
+use crate::spoken::added_lines;
 
 /// English sounds, as Arpasing banks name them.
 pub const VOWELS: [&str; 15] = [
@@ -32,7 +32,7 @@ impl Lexicon {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read {}", path.display()))?;
         let mut words = HashMap::new();
-        for line in text.lines().chain(EXTRA_LEXICON.lines()) {
+        for line in text.lines().chain(added_lines()) {
             let Some((word, phones)) = line.split_once("||") else {
                 continue;
             };

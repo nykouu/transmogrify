@@ -14,11 +14,22 @@ use anyhow::{Context as _, Result};
 /// "her". Made with espeak-ng, like the dictionary itself.
 pub const EXTRA_LEXICON: &str = include_str!("../data/lexicon-extra.txt");
 
+/// More missing words, with Wiktionary's American pronunciations rewritten
+/// in the dictionary's sounds (`scripts/wiktionary-lexicon.py`).
+/// CC BY-SA 4.0; see `THIRD_PARTY_NOTICES.md`.
+pub const WIKTIONARY_LEXICON: &str = include_str!("../data/lexicon-wiktionary.txt");
+
+/// The lines added to the downloaded dictionary. Neither file repeats a
+/// word of the other or of the dictionary.
+pub fn added_lines<'a>() -> std::iter::Chain<std::str::Lines<'a>, std::str::Lines<'a>> {
+    WIKTIONARY_LEXICON.lines().chain(EXTRA_LEXICON.lines())
+}
+
 /// Stands for the space between words in the generated files, whose format
 /// cannot express a plain space.
 const WORD_BOUNDARY: &str = "▁";
 /// Raise this when the generated files change.
-const GENERATED: &str = "zipvoice-en-1";
+const GENERATED: &str = "zipvoice-en-2";
 
 /// Files for ZipVoice, generated from the downloaded ones.
 pub struct PronunciationFiles {
@@ -48,7 +59,7 @@ pub fn pronunciation_files(
     if !files.lexicon.exists() {
         let lines: String = read(lexicon)?
             .lines()
-            .chain(EXTRA_LEXICON.lines())
+            .chain(added_lines())
             .filter_map(with_boundaries)
             .collect();
         write(&files.lexicon, &lines)?;
@@ -474,6 +485,32 @@ mod tests {
         for word in ["or ", "her ", "seem "] {
             assert!(EXTRA_LEXICON.lines().any(|line| line.starts_with(word)));
         }
+    }
+
+    #[test]
+    fn the_wiktionary_words_are_well_formed() {
+        // The sounds the downloaded dictionary uses.
+        let sounds = "ˈˌːabdefhijklmnopstuvwxzæðŋɐɑɔəɚɛɜɡɪɹɾʃʊʌʒʔθᵻ\u{329}";
+        let extra: std::collections::HashSet<&str> = EXTRA_LEXICON
+            .lines()
+            .filter_map(|line| line.split_once(" || "))
+            .map(|(word, _)| word)
+            .collect();
+        let mut count = 0;
+        for line in WIKTIONARY_LEXICON
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+        {
+            let (word, phones) = line.split_once(" || ").expect(line);
+            assert!(!word.contains(' ') && word == word.to_lowercase(), "{line}");
+            assert!(!extra.contains(word), "{word} is in both");
+            assert!(phones.split(' ').all(|t| t.chars().count() == 1), "{line}");
+            for c in phones.chars().filter(|c| *c != ' ') {
+                assert!(sounds.contains(c), "{c} in {line}");
+            }
+            count += 1;
+        }
+        assert!(count > 20_000);
     }
 
     #[test]

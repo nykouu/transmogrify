@@ -455,6 +455,7 @@ redistributing a model with the app.
 | Supertonic 3 | Built-in voices | Weights OpenRAIL-M |
 | SharpVox (code, CMU flite rules, CMUdict) and Whackintalk (code, CMUdict) | Classic voices, built in | MIT and BSD-style; see `THIRD_PARTY_NOTICES.md` |
 | MAME's TMS5100/5110A/5220 tables | TI LPC classic voice, built in | BSD-3-Clause; see `THIRD_PARTY_NOTICES.md` |
+| Wiktionary's American pronunciations of words the dictionary lacks | Cloned and UTAU voices, built in | CC BY-SA 4.0; see `THIRD_PARTY_NOTICES.md` |
 | UTAU and DiffSinger voicebanks you add | UTAU voices | Each voicebank’s own terms |
 | Online voices | Optional: speaking through a service | Each service’s own terms |
 

@@ -1,7 +1,7 @@
 # Third-party notices
 
 Transmogrify is GPL-3.0-or-later (see `COPYING`). It builds in the code and
-data below, under their own permissive licences, whose notices follow.
+data below, under their own licences, whose notices follow.
 
 ## SharpVox TTS
 
@@ -286,3 +286,17 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Wiktionary
+
+`crates/transmogrify-core/data/lexicon-wiktionary.txt` holds pronunciations
+from the English Wiktionary (<https://en.wiktionary.org>), by Wiktionary's
+contributors, taken from the Wiktextract extract at <https://kaikki.org>. They
+were changed: rewritten from IPA into the sounds of ZipVoice's dictionary by
+`scripts/wiktionary-lexicon.py`, with words that dictionary already has left
+out.
+
+They are licensed under the Creative Commons Attribution-ShareAlike 4.0
+International licence (<https://creativecommons.org/licenses/by-sa/4.0/>),
+and so is that file. Creative Commons lists CC BY-SA 4.0 as compatible with
+GPLv3, under which the rest of Transmogrify is distributed.

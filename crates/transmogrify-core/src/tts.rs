@@ -525,3 +525,41 @@ mod tests {
         assert_eq!(silence, vec![0.0; 100]);
     }
 }
+
+#[cfg(test)]
+mod saying {
+    use super::*;
+
+    /// Says each word in `SAY_WORDS` (separated by `,`) with ZipVoice in a
+    /// sentence, and prints what speech recognition hears, to compare
+    /// pronunciations. Models are in `TRANSMOGRIFY_MODELS`.
+    #[test]
+    #[ignore]
+    fn zipvoice_says_words() {
+        let models = std::path::PathBuf::from(std::env::var("TRANSMOGRIFY_MODELS").unwrap());
+        let transcriber = crate::stt::Transcriber::load(&models, 2).unwrap();
+        let mut reference = default_reference(&models).unwrap();
+        let heard = transcriber.transcribe(&crate::utau::bank::resample(
+            &reference.samples,
+            reference.sample_rate,
+            16_000,
+        ));
+        reference.text = Some(heard);
+        let mut voice = VoiceModel::Zip.load(&models, 2, false).unwrap();
+        let params = VoiceParams {
+            reference: Some(Arc::new(reference)),
+            ..VoiceParams::default()
+        };
+        for word in std::env::var("SAY_WORDS").unwrap().split(',') {
+            let audio = voice
+                .synthesize(&format!("Now say {word} again."), &params)
+                .unwrap();
+            let heard = transcriber.transcribe(&crate::utau::bank::resample(
+                &audio,
+                voice.sample_rate(),
+                16_000,
+            ));
+            println!("SAID {word}\t{heard}");
+        }
+    }
+}
