@@ -10,7 +10,7 @@
 %endif
 
 Name:           transmogrify
-Version:        0.5.0
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        Speak in another voice
 # Transmogrify is GPL-3.0-or-later; the vendored Rust crates and the speech
@@ -81,6 +81,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.nykouu.Tran
 %{_datadir}/icons/hicolor/*/apps/io.github.nykouu.Transmogrify.*
 
 %changelog
+* Sat Dec 19 2026 nykouu <nykouu@users.noreply.github.com> - 0.6.0-1
+- Words to listen for, so speech recognition gets names and game terms right; 31,000 more words pronounced, from Wiktionary; TI LPC voices that change your voice live; quicker switching between RVC voices and between live and other voices; RVC automatic pitch, index strength, consonant protection and volume following; pitch for cloned, built-in and online voices; better hearing of quiet and short speech
+
 * Fri Dec 18 2026 nykouu <nykouu@users.noreply.github.com> - 0.5.0-1
 - RVC voices that change your voice as you speak; singing with UTAU and DiffSinger voicebanks; online voices (ElevenLabs, Azure, Polly, Google, Uberduck, TikTok); classic voices (SharpVox, Whackintalk, TI LPC); push to talk and OSCQuery for VRChat; notifications, recent voices and monitoring in the tray
 

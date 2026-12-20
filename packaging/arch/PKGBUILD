@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Maintainer: nykouu <nykouu@users.noreply.github.com>
 pkgname=transmogrify
-pkgver=0.5.0
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="Speak in another voice: a voice changer with a virtual microphone"
 arch=('x86_64' 'aarch64')
