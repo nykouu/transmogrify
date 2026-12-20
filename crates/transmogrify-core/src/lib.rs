@@ -9,6 +9,7 @@ pub mod cloud;
 pub mod denoise;
 pub mod diffsinger;
 pub mod filters;
+pub mod hotwords;
 pub mod live;
 pub mod memory;
 pub mod microphone;

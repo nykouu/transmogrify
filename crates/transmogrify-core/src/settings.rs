@@ -44,6 +44,9 @@ pub struct Settings {
     /// Lines to speak with one click or key.
     #[serde(rename = "phrase")]
     pub phrases: Vec<Phrase>,
+    /// Names, game terms and other words speech recognition should listen
+    /// for, written as they should be.
+    pub words: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,6 +74,7 @@ impl Default for Settings {
             shortcuts: Vec::new(),
             osc: Default::default(),
             phrases: Vec::new(),
+            words: Vec::new(),
         }
     }
 }
@@ -132,6 +136,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_are_kept_beside_phrases() {
+        let settings = Settings {
+            phrases: vec![Phrase {
+                id: 1,
+                text: "Hello.".into(),
+            }],
+            words: vec!["Kousei".into(), "Mann Co".into()],
+            ..Settings::default()
+        };
+        let text = toml::to_string_pretty(&settings).unwrap();
+        assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);
+    }
 
     #[test]
     fn unknown_and_missing_keys_are_tolerated() {

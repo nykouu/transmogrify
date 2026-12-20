@@ -3,7 +3,7 @@
 //! <https://github.com/joehahndev/whackintalk>), ported from TypeScript.
 //! Nothing is sampled; every sound comes from resonator coefficients.
 
-mod g2p;
+pub(crate) mod g2p;
 mod klatt;
 mod normalize;
 mod phonemes;

@@ -228,6 +228,7 @@ impl Pipeline {
                 models_root: models_root.to_path_buf(),
                 threads: worker_threads(),
                 loaded: OnceLock::new(),
+                words: Mutex::default(),
             }),
             workers: Mutex::new(Workers {
                 jobs: Some(jobs_rx),
@@ -401,6 +402,12 @@ impl Pipeline {
         self.speaking.store(speaking, Ordering::Relaxed);
     }
 
+    /// Listens for these words: names, game terms and other words speech
+    /// recognition would not know, written as they should be.
+    pub fn listen_for(&self, words: Vec<String>) {
+        self.recognizer.listen_for(words);
+    }
+
     /// Sets how long a silence ends a phrase.
     pub fn set_pause(&self, seconds: f32) {
         self.pause_ms
@@ -501,19 +508,43 @@ struct SharedTranscriber {
     models_root: PathBuf,
     threads: i32,
     loaded: OnceLock<Result<Arc<Transcriber>, String>>,
+    /// Words to listen for, given to it once it is loaded.
+    words: Mutex<Vec<String>>,
 }
 
 impl SharedTranscriber {
     /// Waits for the other worker if it is already loading.
     fn get(&self) -> Result<Arc<Transcriber>> {
-        self.loaded
+        let transcriber = self
+            .loaded
             .get_or_init(|| {
-                Transcriber::load(&self.models_root, self.threads)
-                    .map(Arc::new)
-                    .map_err(|err| format!("{err:#}"))
+                let transcriber = Transcriber::load(&self.models_root, self.threads)
+                    .map_err(|err| format!("{err:#}"))?;
+                Ok(Arc::new(transcriber))
             })
             .clone()
-            .map_err(anyhow::Error::msg)
+            .map_err(anyhow::Error::msg)?;
+        self.apply_words(&transcriber);
+        Ok(transcriber)
+    }
+
+    fn apply_words(&self, transcriber: &Transcriber) {
+        let words = self.words.lock().expect("the words").clone();
+        if let Err(err) = transcriber.listen_for(&words) {
+            log::warn!("could not listen for the words: {err:#}");
+        }
+    }
+
+    /// Listens for `words` from now on, or once it is loaded.
+    fn listen_for(self: &Arc<Self>, words: Vec<String>) {
+        *self.words.lock().expect("the words") = words;
+        if let Some(Ok(transcriber)) = self.loaded.get() {
+            let (shared, transcriber) = (self.clone(), transcriber.clone());
+            // Loading the model again takes a few seconds.
+            let _ = std::thread::Builder::new()
+                .name("transmogrify-words".into())
+                .spawn(move || shared.apply_words(&transcriber));
+        }
     }
 }
 

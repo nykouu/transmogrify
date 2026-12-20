@@ -24,6 +24,7 @@ pub fn present(state: &Rc<State>) {
     input_group.add(&microphone);
     input_group.add(&pause_row(state));
     input_group.add(&push_to_talk_row(state));
+    input_group.add(&words_row(state, &dialog));
     page.add(&input_group);
 
     // ── Performance ───────────────────────────────────────────────────────
@@ -70,6 +71,106 @@ pub fn present(state: &Rc<State>) {
         move |_| state.shortcuts.connect_changed(None)
     });
     dialog.present(Some(&state.widgets.window));
+}
+
+/// How many words are listened for.
+fn words_subtitle(count: usize) -> String {
+    if count == 0 {
+        tr("Names and game terms for speech recognition to get right")
+    } else {
+        // Translators: {} is how many words.
+        tr("{} words").replace("{}", &count.to_string())
+    }
+}
+
+/// Words speech recognition listens for, edited one per line.
+fn words_row(state: &Rc<State>, dialog: &adw::PreferencesDialog) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(tr("Words to Listen For"))
+        .subtitle(words_subtitle(state.settings.borrow().words.len()))
+        .activatable(true)
+        .build();
+    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    row.connect_activated({
+        let (state, dialog) = (state.clone(), dialog.clone());
+        move |row| {
+            let page = words_page(&state, row);
+            dialog.push_subpage(&page);
+        }
+    });
+    row
+}
+
+fn words_page(state: &Rc<State>, row: &adw::ActionRow) -> adw::NavigationPage {
+    let buffer = gtk::TextBuffer::new(None);
+    buffer.set_text(&state.settings.borrow().words.join("\n"));
+    let view = gtk::TextView::builder()
+        .buffer(&buffer)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(12)
+        .bottom_margin(12)
+        .left_margin(12)
+        .right_margin(12)
+        .accepts_tab(false)
+        .build();
+    view.update_property(&[gtk::accessible::Property::Label(&tr("Words to listen for"))]);
+    let scrolled = gtk::ScrolledWindow::builder()
+        .child(&view)
+        .vexpand(true)
+        .min_content_height(240)
+        .css_classes(["card"])
+        .build();
+    let explanation = gtk::Label::builder()
+        .label(tr(
+            "One per line, written exactly as they should appear, capitals included: \
+             names, places, game terms. Speech recognition listens for them, and writes \
+             words that sound like them this way.",
+        ))
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["dim-label"])
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(12)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    content.append(&explanation);
+    content.append(&scrolled);
+    let clamp = adw::Clamp::builder().child(&content).build();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&clamp));
+    let page = adw::NavigationPage::builder()
+        .title(tr("Words to Listen For"))
+        .child(&toolbar)
+        .build();
+    page.connect_hidden({
+        let (state, row) = (state.clone(), row.clone());
+        move |_| {
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            let mut words: Vec<String> = Vec::new();
+            for line in text.lines() {
+                let word = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !word.is_empty() && !words.contains(&word) {
+                    words.push(word);
+                }
+            }
+            if words == state.settings.borrow().words {
+                return;
+            }
+            row.set_subtitle(&words_subtitle(words.len()));
+            state.settings.borrow_mut().words = words.clone();
+            state.settings.borrow().save();
+            if let Some(pipeline) = state.pipeline.borrow().as_ref() {
+                pipeline.listen_for(words);
+            }
+        }
+    });
+    page
 }
 
 /// Push-to-talk: the microphone is only on while a key is held.

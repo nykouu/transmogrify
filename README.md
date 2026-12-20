@@ -244,8 +244,20 @@ noise allows, and short words the voice detector misses are still heard if
 they stand out from the noise. If phrases are cut off while you hesitate,
 make the pause that ends a sentence longer in Preferences.
 
+Names, places and game terms that come out wrong ("Kosi" for "Kousei",
+"Dustball" for "Dustbowl") go in **Words to Listen For** in Preferences, one
+per line, written exactly as they should appear. Speech recognition then
+listens for them, and words heard that sound like one of them, but are not
+common English words, are written as it. In a test of ten sentences with
+eleven such words, two were written right before and all eleven after, while
+ordinary sentences came out the same. While there are words to listen for,
+recognition takes a little longer (about 0.25 s more per sentence on a
+two-core CPU), and the first word added reloads the speech model, which takes
+a few seconds. The voice still says
+them as it would have; how it says them is not changed.
+
 **Preferences** (`Ctrl+,`) has start at login, the tray icon, the microphone
-choice, how long a pause ends a sentence, Light Mode (faster, slightly rougher
+choice, how long a pause ends a sentence, words to listen for, Light Mode (faster, slightly rougher
 built-in voices), OSC, and what happens if the voice fails
 while live: go silent (default) or fall back to your real voice.
 

@@ -1064,6 +1064,7 @@ fn start_pipeline(state: &State, engine: &AudioEngine) {
     match started {
         Ok(pipeline) => {
             pipeline.set_pause(state.settings.borrow().pause);
+            pipeline.listen_for(state.settings.borrow().words.clone());
             pipeline.set_speaking(state.source.get() == OutputSource::Voice);
             state.hearing.set(false);
             state.pipeline.replace(Some(pipeline));
@@ -1121,6 +1122,7 @@ pub fn preview(state: &State, text: &str, selection: VoiceSelection) -> bool {
             Ok(pipeline) => {
                 // It stays if the new voice is then used.
                 pipeline.set_pause(state.settings.borrow().pause);
+                pipeline.listen_for(state.settings.borrow().words.clone());
                 state.previewing.set(true);
                 state.pipeline.replace(Some(pipeline));
             }

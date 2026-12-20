@@ -6,8 +6,8 @@
 //! more accurate, because the model hears every word with the ones around
 //! it, and it returns punctuation, which the voices need to sound natural.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{anyhow, Context as _, Result};
 use sherpa_onnx::{
@@ -15,6 +15,7 @@ use sherpa_onnx::{
     VoiceActivityDetector,
 };
 
+use crate::hotwords::{SoundsLike, Tokenizer};
 use crate::models::{find_onnx, required, STT_MODEL, VAD_MODEL, VERBATIM_MODEL};
 use crate::numbers;
 use crate::tts::Melody;
@@ -88,35 +89,86 @@ pub trait SpeechToText: Send {
     fn set_pause(&mut self, seconds: f32);
 }
 
+/// How strongly words to listen for are preferred. More makes ordinary
+/// words come out as them, and drops words around them.
+const HOTWORDS_SCORE: f32 = 1.5;
+/// Guesses beam search keeps open.
+const BEAM: i32 = 4;
+
 /// Turns recorded speech into punctuated text (NVIDIA Parakeet TDT).
 pub struct Transcriber {
-    recognizer: OfflineRecognizer,
+    dir: PathBuf,
+    threads: i32,
+    /// The fastest decoding, or beam search while there are words to listen
+    /// for, which it needs.
+    recognizer: RwLock<Arc<OfflineRecognizer>>,
+    tokenizer: Tokenizer,
+    words: Mutex<Arc<ListenFor>>,
     /// A small second recognizer that writes numbers as words. Only asked
     /// when a phrase has digits in it, or when the main one heard nothing.
     verbatim: Option<OfflineRecognizer>,
 }
 
+/// Words to listen for (see [`crate::hotwords`]).
+#[derive(Default)]
+struct ListenFor {
+    words: Vec<String>,
+    /// As the recognizer takes them; empty for none.
+    hotwords: String,
+    sounds_like: Option<SoundsLike>,
+}
+
 impl Transcriber {
     pub fn load(models_root: &Path, threads: i32) -> Result<Self> {
         let dir = models_root.join(STT_MODEL);
-        let mut config = OfflineRecognizerConfig::default();
-        let model = &mut config.model_config;
-        model.transducer.encoder = Some(find_onnx(&dir, "encoder", true)?);
-        model.transducer.decoder = Some(find_onnx(&dir, "decoder", true)?);
-        model.transducer.joiner = Some(find_onnx(&dir, "joiner", true)?);
-        model.tokens = Some(required(&dir, "tokens.txt")?);
-        model.model_type = Some("nemo_transducer".into());
-        model.num_threads = threads;
-        config.decoding_method = Some("greedy_search".into());
-        let recognizer = OfflineRecognizer::create(&config)
-            .ok_or_else(|| anyhow!("could not load the speech model in {}", dir.display()))?;
+        let recognizer = load_recognizer(&dir, threads, false)?;
+        let tokenizer = Tokenizer::read(&dir.join("tokens.txt"))?;
         let verbatim = load_verbatim(models_root, threads)
             .inspect_err(|err| log::warn!("numbers may be read differently: {err:#}"))
             .ok();
         Ok(Self {
-            recognizer,
+            dir,
+            threads,
+            recognizer: RwLock::new(Arc::new(recognizer)),
+            tokenizer,
+            words: Mutex::default(),
             verbatim,
         })
+    }
+
+    /// Listens for `words` from now on: names, game terms and other words
+    /// it would not know. Takes a few seconds the first time, or when the
+    /// last word is taken away, to load the model again.
+    pub fn listen_for(&self, words: &[String]) -> Result<()> {
+        let words: Vec<String> = words
+            .iter()
+            .map(|word| word.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|word| !word.is_empty())
+            .collect();
+        let before = self.listening();
+        if before.words == words {
+            return Ok(());
+        }
+        let hotwords = crate::hotwords::hotwords(&self.tokenizer, &words);
+        if hotwords.is_empty() != before.hotwords.is_empty() {
+            let recognizer = load_recognizer(&self.dir, self.threads, !hotwords.is_empty())?;
+            *self.recognizer.write().expect("the recognizer") = Arc::new(recognizer);
+        }
+        let sounds_like = (!words.is_empty()).then(|| SoundsLike::new(&words));
+        *self.words.lock().expect("the words") = Arc::new(ListenFor {
+            words,
+            hotwords,
+            sounds_like,
+        });
+        Ok(())
+    }
+
+    fn listening(&self) -> Arc<ListenFor> {
+        self.words.lock().expect("the words").clone()
+    }
+
+    fn recognizer(&self) -> Arc<OfflineRecognizer> {
+        self.recognizer.read().expect("the recognizer").clone()
     }
 
     /// `samples` are mono at [`STT_RATE`].
@@ -131,22 +183,35 @@ impl Transcriber {
     /// seconds from the start of `samples`. The times may be fewer than the
     /// words if numbers were written out.
     pub fn transcribe_timed(&self, samples: &[f32]) -> (String, Vec<(f32, f32)>) {
-        let (text, words) = run_timed(&self.recognizer, samples, PADDING);
-        (self.checked(samples, text), words)
+        let listening = self.listening();
+        let recognizer = self.recognizer();
+        let (text, words) = run_timed(&recognizer, &listening.hotwords, samples, PADDING);
+        let text = self.checked(&recognizer, &listening.hotwords, samples, text);
+        let text = match &listening.sounds_like {
+            Some(sounds_like) => sounds_like.correct(&text, &self.tokenizer),
+            None => text,
+        };
+        (text, words)
     }
 
     /// Asks again where the first answer is doubtful.
-    fn checked(&self, samples: &[f32], mut text: String) -> String {
+    fn checked(
+        &self,
+        recognizer: &OfflineRecognizer,
+        hotwords: &str,
+        samples: &[f32],
+        mut text: String,
+    ) -> String {
         let suspicious = samples.len() > STT_RATE as usize / 2;
         if text.is_empty() && suspicious {
             // Nothing at all from half a second of voice: try again.
-            text = run(&self.recognizer, samples, PADDING / 2);
+            text = run(recognizer, hotwords, samples, PADDING / 2);
         }
         let Some(verbatim) = &self.verbatim else {
             return text;
         };
         if text.is_empty() && suspicious {
-            let words = run(verbatim, samples, PADDING / 2);
+            let words = run(verbatim, "", samples, PADDING / 2);
             // The main model often hears nothing in a single short word;
             // noise can turn into a stray word too, but mostly a filler.
             return if words.contains(' ') || !is_filler(&words) {
@@ -156,7 +221,7 @@ impl Transcriber {
             };
         }
         if text.contains(|c: char| c.is_ascii_digit()) {
-            let words = run(verbatim, samples, PADDING / 2);
+            let words = run(verbatim, "", samples, PADDING / 2);
             return numbers::as_said(&text, &words);
         }
         text
@@ -189,6 +254,28 @@ fn capitalized(words: &str) -> String {
     text
 }
 
+/// Parakeet, decoding the fastest way, or with beam search, which words to
+/// listen for need.
+fn load_recognizer(dir: &Path, threads: i32, beam: bool) -> Result<OfflineRecognizer> {
+    let mut config = OfflineRecognizerConfig::default();
+    let model = &mut config.model_config;
+    model.transducer.encoder = Some(find_onnx(dir, "encoder", true)?);
+    model.transducer.decoder = Some(find_onnx(dir, "decoder", true)?);
+    model.transducer.joiner = Some(find_onnx(dir, "joiner", true)?);
+    model.tokens = Some(required(dir, "tokens.txt")?);
+    model.model_type = Some("nemo_transducer".into());
+    model.num_threads = threads;
+    if beam {
+        config.decoding_method = Some("modified_beam_search".into());
+        config.max_active_paths = BEAM;
+        config.hotwords_score = HOTWORDS_SCORE;
+    } else {
+        config.decoding_method = Some("greedy_search".into());
+    }
+    OfflineRecognizer::create(&config)
+        .ok_or_else(|| anyhow!("could not load the speech model in {}", dir.display()))
+}
+
 fn load_verbatim(models_root: &Path, threads: i32) -> Result<OfflineRecognizer> {
     let dir = models_root.join(VERBATIM_MODEL);
     let mut config = OfflineRecognizerConfig::default();
@@ -199,13 +286,14 @@ fn load_verbatim(models_root: &Path, threads: i32) -> Result<OfflineRecognizer> 
     OfflineRecognizer::create(&config).ok_or_else(|| anyhow!("could not load {}", dir.display()))
 }
 
-fn run(recognizer: &OfflineRecognizer, samples: &[f32], padding: usize) -> String {
-    run_timed(recognizer, samples, padding).0
+fn run(recognizer: &OfflineRecognizer, hotwords: &str, samples: &[f32], padding: usize) -> String {
+    run_timed(recognizer, hotwords, samples, padding).0
 }
 
 /// The text, and the start and end of each word in `samples` (seconds).
 fn run_timed(
     recognizer: &OfflineRecognizer,
+    hotwords: &str,
     samples: &[f32],
     padding: usize,
 ) -> (String, Vec<(f32, f32)>) {
@@ -223,7 +311,11 @@ fn run_timed(
         }
     });
     let samples: Vec<f32> = silence().chain(valid).chain(silence()).collect();
-    let stream = recognizer.create_stream();
+    let stream = if hotwords.is_empty() {
+        recognizer.create_stream()
+    } else {
+        recognizer.create_stream_with_hotwords(hotwords)
+    };
     stream.accept_waveform(STT_RATE as i32, &samples);
     recognizer.decode(&stream);
     let Some(result) = stream.get_result() else {
@@ -692,6 +784,12 @@ mod hearing {
     fn what_is_heard() {
         let models = std::path::PathBuf::from(std::env::var("TRANSMOGRIFY_MODELS").unwrap());
         let transcriber = Arc::new(Transcriber::load(&models, 2).unwrap());
+        // Words to listen for, separated by commas, should not change how
+        // the rest is heard.
+        if let Ok(words) = std::env::var("HEARING_WORDS") {
+            let words: Vec<String> = words.split(',').map(String::from).collect();
+            transcriber.listen_for(&words).unwrap();
+        }
         let mut voice = VoiceModel::Supertonic.load(&models, 2, false).unwrap();
         let rate = voice.sample_rate();
         let mut seed = 7u32;
@@ -800,5 +898,86 @@ mod hearing {
             }
         }
         println!("{report}");
+    }
+}
+
+#[cfg(test)]
+mod custom_words {
+    use super::*;
+    use crate::tts::{VoiceModel, VoiceParams};
+
+    /// Says sentences with names and game terms in them, and prints what
+    /// is heard without and with those words listened for. Models are in
+    /// `TRANSMOGRIFY_MODELS`; `HOTWORDS_SCORE` sets how hard they are
+    /// listened for.
+    #[test]
+    #[ignore]
+    fn custom_words_are_heard() {
+        const WORDS: &[&str] = &[
+            "Kousei",
+            "Nykouu",
+            "VRChat",
+            "Ubercharge",
+            "Dustbowl",
+            "Transmogrify",
+            "Saxton Hale",
+            "Gravelpit",
+            "Pyro",
+            "Hightower",
+            "Mann Co",
+            "Aimbot",
+        ];
+        const SAID: &[&str] = &[
+            "Hey Kousei, are you joining the VRChat lobby?",
+            "Nykouu just respawned on Dustbowl.",
+            "Pop the Ubercharge on me now.",
+            "Transmogrify is running again.",
+            "Saxton Hale is on Gravelpit tonight.",
+            "Watch out for the Pyro on Hightower.",
+            "I bought a key from the Mann Co store.",
+            "That guy is using an aimbot.",
+            "The weather is nice today, isn't it?",
+            "Can you send me the file after lunch?",
+        ];
+        let models = std::path::PathBuf::from(std::env::var("TRANSMOGRIFY_MODELS").unwrap());
+        let words: Vec<String> = WORDS.iter().map(|w| w.to_string()).collect();
+        let plain = Transcriber::load(&models, 2).unwrap();
+        let listening = Transcriber::load(&models, 2).unwrap();
+        listening.listen_for(&words).unwrap();
+        let mut voice = VoiceModel::Supertonic.load(&models, 2, false).unwrap();
+        let (mut before, mut after) = (0, 0);
+        for (n, said) in SAID.iter().enumerate() {
+            let params = VoiceParams {
+                speaker: (n % 6) as i32,
+                ..VoiceParams::default()
+            };
+            let audio = voice.synthesize(said, &params).unwrap();
+            let audio = crate::utau::bank::resample(&audio, voice.sample_rate(), STT_RATE);
+            // To play them to the app.
+            if let Ok(dir) = std::env::var("CUSTOM_WORDS_SAVE") {
+                let path = std::path::Path::new(&dir).join(format!("said-{n}.wav"));
+                crate::wav::write(&path, &audio, STT_RATE).unwrap();
+            }
+            let started = std::time::Instant::now();
+            let heard = plain.transcribe(&audio);
+            let plain_ms = started.elapsed().as_millis();
+            let started = std::time::Instant::now();
+            let with = listening.transcribe(&audio);
+            let with_ms = started.elapsed().as_millis();
+            let right = |text: &str| {
+                WORDS
+                    .iter()
+                    .filter(|w| said.contains(*w) && text.contains(*w))
+                    .count()
+            };
+            before += right(&heard);
+            after += right(&with);
+            println!("SAID  {said}\nPLAIN {heard} ({plain_ms} ms)\nWORDS {with} ({with_ms} ms)\n");
+        }
+        let total: usize = SAID
+            .iter()
+            .map(|said| WORDS.iter().filter(|w| said.contains(*w)).count())
+            .sum();
+        println!("words written right: {before} of {total} before, {after} after");
     }
 }
