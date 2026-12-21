@@ -12,6 +12,7 @@
 
 pub mod host;
 mod render;
+pub mod vocoders;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ pub(crate) struct Config {
     pub max_depth: f64,
     pub sample_rate: u32,
     pub hop_size: u32,
+    pub num_mel_bins: Option<usize>,
     pub mel_base: String,
     pub augmentation_args: Option<Augmentation>,
     // The variance model's own settings.
@@ -65,6 +67,7 @@ impl Default for Config {
             max_depth: 0.0,
             sample_rate: 44_100,
             hop_size: 512,
+            num_mel_bins: None,
             mel_base: "10".into(),
             augmentation_args: None,
             linguistic: None,
@@ -95,6 +98,7 @@ pub(crate) struct PitchShifting {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub(crate) struct VocoderConfig {
+    pub name: Option<String>,
     pub model: String,
     pub sample_rate: u32,
     pub hop_size: u32,
@@ -105,6 +109,7 @@ pub(crate) struct VocoderConfig {
 impl Default for VocoderConfig {
     fn default() -> Self {
         Self {
+            name: None,
             model: "model.onnx".into(),
             sample_rate: 44_100,
             hop_size: 512,
@@ -173,20 +178,14 @@ pub fn is_bank(folder: &Path) -> bool {
     folder.join("dsconfig.yaml").is_file()
 }
 
-/// Where a bank's vocoder is: its own, in `dsvocoder`. Banks that name one
-/// to be installed apart (OpenUtau's dependencies) are not supported yet.
-pub(crate) fn vocoder_folder(bank: &Path, config: &Config) -> Result<PathBuf> {
-    let own = bank.join("dsvocoder");
+/// Where a bank's vocoder is: its own, in `dsvocoder`. One installed
+/// apart is copied there when the bank is added ([`vocoders::bring`]).
+pub(crate) fn vocoder_folder(bank: &Path, _config: &Config) -> Result<PathBuf> {
+    let own = bank.join(vocoders::OWN);
     if own.join("vocoder.yaml").is_file() {
         return Ok(own);
     }
-    match &config.vocoder {
-        Some(name) if !name.is_empty() => bail!(
-            "this voicebank needs the vocoder “{name}”, which it does not include; \
-             voicebanks that bring their own vocoder work"
-        ),
-        _ => bail!("this voicebank has no vocoder"),
-    }
+    bail!("this voicebank has no vocoder")
 }
 
 /// How the bank's phonemes are named.

@@ -65,6 +65,8 @@ fn install_with(to: &Path, unpack: impl FnOnce(&Path) -> Result<()>) -> Result<(
         let root = bank_root(&unpacked, 0).context("there is no UTAU voicebank in it")?;
         std::fs::rename(&root, to)?;
         if crate::diffsinger::is_bank(to) {
+            let roots = crate::diffsinger::vocoders::installed_in();
+            crate::diffsinger::vocoders::bring(to, &roots)?;
             crate::diffsinger::DsBank::open(to).map(|_| ())
         } else {
             Bank::open(to).map(|_| ())
@@ -211,7 +213,7 @@ fn bank_root(folder: &Path, depth: usize) -> Option<PathBuf> {
     folders.iter().find_map(|f| bank_root(f, depth + 1))
 }
 
-fn copy_folder(from: &Path, to: &Path, budget: &mut (u64, usize)) -> Result<()> {
+pub(crate) fn copy_folder(from: &Path, to: &Path, budget: &mut (u64, usize)) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for item in std::fs::read_dir(from)?.flatten() {
         let kind = item.file_type()?;
@@ -231,7 +233,7 @@ fn copy_folder(from: &Path, to: &Path, budget: &mut (u64, usize)) -> Result<()> 
 }
 
 /// Unpacks the files under `inside` (a folder in the archive, or "").
-fn unzip(source: &Path, inside: &str, to: &Path) -> Result<()> {
+pub(crate) fn unzip(source: &Path, inside: &str, to: &Path) -> Result<()> {
     let file =
         std::fs::File::open(source).with_context(|| format!("cannot open {}", source.display()))?;
     let mut archive = zip::ZipArchive::new(file).context("this is not a zip archive")?;

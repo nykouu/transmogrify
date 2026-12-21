@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use transmogrify_core::classic::{ClassicVoice, Engine};
+use transmogrify_core::diffsinger::vocoders::{self, MissingVocoder, VOCODERS_PAGE};
 use transmogrify_core::models::{models_dir, stt_installed, voice_installed};
 use transmogrify_core::pipeline::VoiceSelection;
 use transmogrify_core::presets::{
@@ -933,9 +934,13 @@ fn utau_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw:
                 match work.await {
                     Ok(Ok(preset)) => use_new(&state, &dialog, &preset.id),
                     Ok(Err(err)) => {
-                        log::error!("could not add the voicebank: {err:#}");
-                        state.toast(&tr("That voicebank cannot be used"));
                         button.set_sensitive(true);
+                        if let Some(missing) = err.downcast_ref::<MissingVocoder>() {
+                            ask_for_vocoder(&state, &missing.name, &button);
+                        } else {
+                            log::error!("could not add the voicebank: {err:#}");
+                            state.toast(&tr("That voicebank cannot be used"));
+                        }
                     }
                     Err(_) => button.set_sensitive(true),
                 }
@@ -944,7 +949,7 @@ fn utau_page(state: &Rc<State>, dialog: &adw::Dialog, draft: &Rc<Draft>) -> adw:
     });
 
     let hint = gtk::Label::builder()
-        .label(tr("Japanese and English UTAU voicebanks (ARPAsing) work, and DiffSinger voicebanks that bring their own vocoder. Speak English: Japanese voicebanks sing it as Japanese would"))
+        .label(tr("Japanese and English UTAU voicebanks (ARPAsing) work, and DiffSinger voicebanks. Speak English: Japanese voicebanks sing it as Japanese would"))
         .css_classes(["caption", "dimmed"])
         .wrap(true)
         .xalign(0.0)
@@ -1215,4 +1220,80 @@ fn use_new(state: &Rc<State>, dialog: &adw::Dialog, id: &str) {
     presets_view::rebuild(state);
     state.widgets.stack.set_visible_child_name("voice");
     dialog.close();
+}
+
+/// A DiffSinger voicebank names a vocoder that comes apart from it: asks
+/// for its package, then tries `create` again.
+fn ask_for_vocoder(state: &Rc<State>, name: &str, create: &gtk::Button) {
+    let alert = adw::AlertDialog::builder()
+        .heading(tr("This Voicebank Needs a Vocoder"))
+        .body(
+            // Translators: {} is the vocoder's name, like pc_nsf_hifigan.
+            tr(
+                "It sings through the vocoder “{}”, which comes apart from it as a .oudep file. \
+                Download that, then add it here. Vocoders installed for OpenUtau are found \
+                without this.",
+            )
+            .replace("{}", name),
+        )
+        .close_response("cancel")
+        .default_response("add")
+        .build();
+    alert.add_responses(&[
+        ("cancel", &tr("Cancel")),
+        ("list", &tr("List of Vocoders")),
+        ("add", &tr("Add Vocoder…")),
+    ]);
+    alert.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+    alert.connect_response(None, {
+        let (state, create) = (state.clone(), create.clone());
+        move |_, response| match response {
+            "list" => {
+                gtk::UriLauncher::new(VOCODERS_PAGE).launch(
+                    Some(&state.widgets.window),
+                    gio::Cancellable::NONE,
+                    |_| {},
+                );
+            }
+            "add" => choose_vocoder(&state, &create),
+            _ => {}
+        }
+    });
+    alert.present(Some(&state.widgets.window));
+}
+
+fn choose_vocoder(state: &Rc<State>, create: &gtk::Button) {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some(&tr("Vocoder packages")));
+    filter.add_suffix("oudep");
+    filter.add_suffix("zip");
+    let chooser = gtk::FileDialog::builder()
+        .title(tr("Vocoder"))
+        .default_filter(&filter)
+        .build();
+    let (state, create) = (state.clone(), create.clone());
+    chooser.open(
+        Some(&state.widgets.window.clone()),
+        gio::Cancellable::NONE,
+        move |result| {
+            let Some(path) = result.ok().and_then(|file| file.path()) else {
+                return;
+            };
+            let work = gio::spawn_blocking(move || vocoders::add(&path));
+            glib::spawn_future_local(async move {
+                match work.await {
+                    Ok(Ok(name)) => {
+                        log::info!("added the DiffSinger vocoder {name}");
+                        // Now the voicebank can have it.
+                        create.emit_clicked();
+                    }
+                    Ok(Err(err)) => {
+                        log::error!("could not add the vocoder: {err:#}");
+                        state.toast(&tr("That is not a vocoder"));
+                    }
+                    Err(_) => {}
+                }
+            });
+        },
+    );
 }

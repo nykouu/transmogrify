@@ -30,6 +30,7 @@
     "--filesystem=~/.lv2:ro",
     "--filesystem=~/.vst:ro",
     "--filesystem=~/.vst3:ro",
+    "--filesystem=xdg-data/OpenUtau/Dependencies:ro",
     "--talk-name=org.kde.StatusNotifierWatcher",
     "--talk-name=org.freedesktop.secrets",
     "--env=CLAP_PATH=/app/extensions/Plugins/clap",

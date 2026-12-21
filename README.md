@@ -133,9 +133,17 @@ voicebank's networks as phonemes, phoneme lengths and a pitch curve.
   Where the voicebank has a duration model, it decides how long each sound in
   a word lasts, and the words keep the times you said them at. Breath and
   tension come from its variance model.
-- The voicebank must bring its own vocoder (a `dsvocoder` folder, as
-  CHiAKi's does). Voicebanks that name a vocoder to install separately
-  (OpenUtau's dependencies, such as `pc_nsf_hifigan`) are not supported yet.
+- Many voicebanks don't bring their vocoder, the network that turns what they
+  sing into sound: they name one that OpenUtau installs separately from a
+  `.oudep` file, such as `pc_nsf_hifigan`. Vocoders already installed for
+  OpenUtau are found. Otherwise the app asks for the `.oudep` file, which
+  you download from
+  [OpenUtau's list of vocoders](https://github.com/xunmengshe/OpenUtau/wiki/Vocoders),
+  and keeps it for other voicebanks. Like OpenUtau, a voicebank naming an
+  older vocoder that isn't installed gets the universal `pc_nsf_hifigan`,
+  if it fits. The vocoder is copied into the voice, so exported voices
+  include it. OpenVPI's vocoders, `pc_nsf_hifigan` among them, are for
+  noncommercial use only (CC BY-NC-SA 4.0).
 - It runs on the ONNX Runtime that RVC voices download, so set those up
   first. The networks run on the processor, in a process of their own; a
   sentence takes a second or two.

@@ -23,7 +23,7 @@ use crate::rvc::{ort, Runtime};
 const ACOUSTIC_STEPS: i64 = 20;
 const VARIANCE_STEPS: i64 = 10;
 /// Most mel bins a vocoder may have, as OpenUtau allows.
-const MAX_MEL_BINS: usize = 255;
+pub(crate) const MAX_MEL_BINS: usize = 255;
 
 /// A network with the names of the phonemes and languages it knows.
 struct Model {
