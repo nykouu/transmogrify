@@ -250,7 +250,6 @@ const NEAR: &[(&str, &str)] = &[
     ("SH", "ZH"),
     ("CH", "JH"),
     ("N", "NG"),
-    ("M", "N"),
     ("T", "DX"),
     ("D", "DX"),
 ];
@@ -335,6 +334,8 @@ mod tests {
             ("Cosmo is here", "Cosmo is here"),
             ("Busty bowl", "Busty bowl"),
             ("I bought it", "I bought it"),
+            // "n" is not "m".
+            ("my username is Nyko", "my username is Nyko"),
             ("the weather is nice today", "the weather is nice today"),
         ] {
             assert_eq!(names.correct(heard, &t), want);

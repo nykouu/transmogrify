@@ -42,6 +42,7 @@ struct Options {
     filters: ChainConfig,
     pause: f32,
     silent: bool,
+    words: Vec<String>,
 }
 
 const USAGE: &str = "\
@@ -61,6 +62,7 @@ Options:
                    people or broadcast
   --keep-voice <wav>  Whose voice Voice Lock keeps (after --filters people)
   --pause <s>      Silence that ends a phrase (default 0.6)
+  --words <list>   Words to listen for, separated by commas
   --light          Faster, rougher voice
   --no-voice       Only recognize, do not speak
 ";
@@ -77,6 +79,7 @@ fn parse_args() -> Result<Options> {
         filters: ChainConfig::default(),
         pause: DEFAULT_PAUSE_SECS,
         silent: false,
+        words: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -131,6 +134,12 @@ fn parse_args() -> Result<Options> {
             }
             "--pause" => options.pause = value("--pause")?.parse().context("--pause")?,
             "--light" => options.voice.light = true,
+            "--words" => {
+                options.words = value("--words")?
+                    .split(',')
+                    .map(|word| word.trim().to_string())
+                    .collect()
+            }
             "--no-voice" => options.silent = true,
             other if other.starts_with('-') => bail!("unknown option {other}\n\n{USAGE}"),
             clip => options.clips.push(clip.into()),
@@ -176,6 +185,7 @@ fn main() -> Result<()> {
 
     let started = Instant::now();
     let transcriber = Arc::new(Transcriber::load(&options.models, options.threads)?);
+    transcriber.listen_for(&options.words)?;
     let mut voice =
         options
             .voice_model

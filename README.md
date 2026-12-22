@@ -249,8 +249,10 @@ it starts a little later.
 
 Quiet microphones are made louder for speech recognition, as far as their
 noise allows, and short words the voice detector misses are still heard if
-they stand out from the noise. If phrases are cut off while you hesitate,
-make the pause that ends a sentence longer in Preferences.
+they stand out from the noise. When what you said so far stops halfway, on
+"or", "the", "I'm" or a comma, it waits almost a second longer for the rest
+before speaking it. If phrases are still cut off while you hesitate, make the
+pause that ends a sentence longer in Preferences.
 
 Names, places and game terms that come out wrong ("Kosi" for "Kousei",
 "Dustball" for "Dustbowl") go in **Words to Listen For** in Preferences, one

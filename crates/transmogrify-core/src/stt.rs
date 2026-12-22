@@ -41,6 +41,23 @@ const LONG_PHRASE_SECS: f32 = 10.0;
 const SHORT_PAUSE_SECS: f32 = 0.3;
 /// …and at this length it is cut at its quietest recent spot.
 const MAX_PHRASE_SECS: f32 = 15.0;
+/// More pause allowed when what was said so far stops halfway ("I'll say
+/// words like Roblox or…"): the speaker is looking for the next word.
+const UNFINISHED_EXTRA_SECS: f32 = 0.9;
+/// Words a sentence never ends on, even where the recognizer, cut short,
+/// wrote a full stop after them.
+const NEVER_LAST: &[&str] = &[
+    "a", "an", "the", "and", "or", "but", "because", "of", "my", "your", "our", "their", "i'm",
+    "i'll", "i've", "i'd", "we're", "you're", "they're", "um", "uh",
+];
+/// Words a sentence does not end on.
+const UNFINISHED: &[&str] = &[
+    "a", "an", "the", "and", "or", "but", "so", "because", "if", "than", "that", "to", "of", "for",
+    "with", "like", "in", "on", "at", "from", "by", "about", "as", "into", "my", "your", "our",
+    "their", "his", "her", "its", "this", "these", "those", "is", "are", "was", "were", "am", "be",
+    "i", "i'm", "i'll", "i've", "i'd", "we", "we're", "you", "you're", "they", "they're", "he",
+    "she", "it's", "can", "could", "would", "should", "will", "um", "uh",
+];
 
 /// Quiet microphones are made louder for listening, up to this many times,
 /// so that the loudest recent speech peaks here.
@@ -230,6 +247,23 @@ impl Transcriber {
 
 /// Words that noise and breathing turn into, which are not worth saying on
 /// their own.
+/// Whether `text` stops halfway through a sentence: on a comma, or on a
+/// word sentences do not end on.
+fn unfinished(text: &str) -> bool {
+    let text = text.trim();
+    if text.ends_with(',') {
+        return true;
+    }
+    let last = text.split_whitespace().last().unwrap_or("").to_lowercase();
+    let last = last
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
+        .replace('’', "'");
+    if NEVER_LAST.contains(&last.as_str()) {
+        return true;
+    }
+    !text.ends_with(['.', '?', '!']) && UNFINISHED.contains(&last.as_str())
+}
+
 fn is_filler(word: &str) -> bool {
     const FILLERS: [&str; 16] = [
         "", "oh", "uh", "um", "ah", "eh", "hm", "hmm", "mm", "a", "i", "the", "but", "and", "huh",
@@ -381,6 +415,8 @@ enum Step {
 /// Decides where phrases start and end.
 struct Endpointer {
     pause: f32,
+    /// What was heard so far stops halfway: wait longer for the rest.
+    unfinished: bool,
     speaking: bool,
     /// Seconds in the current phrase: total, voiced, and silent at its end.
     length: f32,
@@ -392,6 +428,7 @@ impl Endpointer {
     fn new() -> Self {
         Self {
             pause: DEFAULT_PAUSE_SECS,
+            unfinished: false,
             speaking: false,
             length: 0.0,
             voiced: 0.0,
@@ -414,6 +451,7 @@ impl Endpointer {
         if voice {
             self.voiced += WINDOW_SECS;
             self.silence = 0.0;
+            self.unfinished = false;
             if self.length >= MAX_PHRASE_SECS {
                 return Step::TooLong;
             }
@@ -426,8 +464,14 @@ impl Endpointer {
         } else {
             self.pause
         };
+        let pause = if self.unfinished {
+            pause + UNFINISHED_EXTRA_SECS
+        } else {
+            pause
+        };
         if self.silence >= pause {
             self.speaking = false;
+            self.unfinished = false;
             if self.voiced < MIN_SPEECH_SECS {
                 Step::Discard
             } else {
@@ -593,6 +637,7 @@ impl SpeechToText for PhraseListener {
                 }
                 Step::Pausing => {
                     let heard = self.heard();
+                    self.endpointer.unfinished = unfinished(&heard.0);
                     self.eager = Some(heard.clone());
                     self.eager_length = self.phrase.len();
                     (heard.0, false, heard.1)
@@ -695,6 +740,23 @@ mod tests {
         assert_eq!(feed(&mut e, true, 1.0), []);
         assert_eq!(feed(&mut e, false, 1.0), [Step::Pausing, Step::Ended]);
         assert_eq!(feed(&mut e, true, 0.5), [Step::Started]);
+    }
+
+    #[test]
+    fn a_sentence_left_halfway_waits_longer() {
+        assert!(unfinished("I'll say words like Roblox or"));
+        assert!(unfinished("to see if it can understand if I'm"));
+        assert!(unfinished("to see if it can understand if I'm."));
+        assert!(!unfinished("That's what it is."));
+        assert!(unfinished("Well,"));
+        assert!(!unfinished("I'll say words like Roblox."));
+        assert!(!unfinished("Mann Co store"));
+        assert!(!unfinished(""));
+        let mut e = Endpointer::new();
+        feed(&mut e, true, 1.0);
+        e.unfinished = true;
+        assert_eq!(feed(&mut e, false, 1.0), [Step::Pausing]);
+        assert_eq!(feed(&mut e, false, 0.6).last(), Some(&Step::Ended));
     }
 
     #[test]
