@@ -1634,8 +1634,8 @@ fn footer_text(state: &State, engine: &AudioEngine) -> String {
                 text
             }
         }
-        (OutputSource::Voice, None) => tr("Voice is live on Transmogrify Mic"),
-        (OutputSource::Passthrough, _) => tr("Real voice is live on Transmogrify Mic"),
+        // Nothing to say while all is well.
+        (OutputSource::Voice, None) | (OutputSource::Passthrough, _) => String::new(),
     }
 }
 
