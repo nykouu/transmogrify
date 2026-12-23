@@ -101,6 +101,9 @@ pub struct State {
     ring_level: Cell<f64>,
     /// Smoothed microphone level (0.0 to 1.0), for other views to show.
     pub input_level: Cell<f64>,
+    /// The same after processing, which the Voice screen shows: what the
+    /// voice hears, with noise taken out and nothing while muted.
+    pub processed_level: Cell<f64>,
     muted: Cell<bool>,
     /// The two most recent phrases and the words still being recognized.
     previous_line: RefCell<String>,
@@ -549,6 +552,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         source: Cell::new(OutputSource::Passthrough),
         ring_level: Cell::new(0.0),
         input_level: Cell::new(0.0),
+        processed_level: Cell::new(0.0),
         muted: Cell::new(false),
         previous_line: RefCell::default(),
         current_line: RefCell::default(),
@@ -842,8 +846,8 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
             let output = meter_value(engine.take_output_peak());
             // The ring and OSC follow the voice, not the soundboard.
             let voice = meter_value(engine.take_voice_peak());
-            input_level.set_value(decay(input_level.value(), input));
-            state.input_level.set(input_level.value());
+            state.input_level.set(decay(state.input_level.get(), input));
+            input_level.set_value(state.processed_level.get());
             output_level.set_value(decay(output_level.value(), output));
             state.ring_level.set(decay(state.ring_level.get(), voice));
 

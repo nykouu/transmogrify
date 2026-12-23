@@ -1076,13 +1076,16 @@ pub fn tick(state: &Rc<State>) {
         return;
     };
     let after = meter_value(engine.take_processed_peak());
+    state
+        .processed_level
+        .set(decay(state.processed_level.get(), after));
     let probe = state.gate_probe.borrow().clone();
     let visible = view.page.is_mapped();
     if !visible && probe.is_none() {
         return;
     }
     view.before.set_value(state.input_level.get());
-    view.after.set_value(decay(view.after.value(), after));
+    view.after.set_value(state.processed_level.get());
     for (id, row) in view.rows.borrow().iter() {
         let levels = engine.take_stage_levels(*id);
         if let Some((_, loudest)) = probe.as_ref().filter(|(wanted, _)| wanted == id) {
