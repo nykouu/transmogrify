@@ -32,8 +32,13 @@ priority = "optional"
 depends = "$auto, pipewire (>= 1.0), liblilv-0-0, hicolor-icon-theme"
 assets = [
     ["target/release/transmogrify", "usr/bin/", "755"],
-    ["../../data/io.github.nykouu.Transmogrify.desktop", "usr/share/applications/", "644"],
-    ["../../data/io.github.nykouu.Transmogrify.metainfo.xml", "usr/share/metainfo/", "644"],
+    # Translated by po/build.sh, which packaging/deb/build.sh runs first.
+    ["../../target/translations/io.github.nykouu.Transmogrify.desktop", "usr/share/applications/", "644"],
+    ["../../target/translations/io.github.nykouu.Transmogrify.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../target/translations/locale/de/LC_MESSAGES/transmogrify.mo", "usr/share/locale/de/LC_MESSAGES/", "644"],
+    ["../../target/translations/locale/es/LC_MESSAGES/transmogrify.mo", "usr/share/locale/es/LC_MESSAGES/", "644"],
+    ["../../target/translations/locale/fr/LC_MESSAGES/transmogrify.mo", "usr/share/locale/fr/LC_MESSAGES/", "644"],
+    ["../../target/translations/locale/pt_BR/LC_MESSAGES/transmogrify.mo", "usr/share/locale/pt_BR/LC_MESSAGES/", "644"],
     ["../../data/io.github.nykouu.Transmogrify.mime.xml", "usr/share/mime/packages/io.github.nykouu.Transmogrify.xml", "644"],
     ["../../data/icons/io.github.nykouu.Transmogrify.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["../../data/icons/hicolor/64x64/apps/io.github.nykouu.Transmogrify.png", "usr/share/icons/hicolor/64x64/apps/", "644"],

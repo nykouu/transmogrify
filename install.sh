@@ -28,8 +28,21 @@ PROGRAM="${CARGO_TARGET_DIR:-$HERE/target}/release/transmogrify"
 SHARE="$DESTDIR$PREFIX/share"
 
 install -D -m 0755 "$PROGRAM" "$DESTDIR$PREFIX/bin/transmogrify"
-install -D -m 0644 "$HERE/data/$ID.desktop" "$SHARE/applications/$ID.desktop"
-install -D -m 0644 "$HERE/data/$ID.metainfo.xml" "$SHARE/metainfo/$ID.metainfo.xml"
+# Translations, also into the desktop entry and metainfo (needs gettext).
+DATA="$HERE/data"
+if command -v msgfmt >/dev/null; then
+    TRANSLATED="${CARGO_TARGET_DIR:-$HERE/target}/translations"
+    "$HERE/po/build.sh" "$TRANSLATED"
+    for mo in "$TRANSLATED"/locale/*/LC_MESSAGES/transmogrify.mo; do
+        lang=$(basename "$(dirname "$(dirname "$mo")")")
+        install -D -m 0644 "$mo" "$SHARE/locale/$lang/LC_MESSAGES/transmogrify.mo"
+    done
+    DATA=$TRANSLATED
+else
+    echo "install.sh: msgfmt (gettext) not found: installing without translations" >&2
+fi
+install -D -m 0644 "$DATA/$ID.desktop" "$SHARE/applications/$ID.desktop"
+install -D -m 0644 "$DATA/$ID.metainfo.xml" "$SHARE/metainfo/$ID.metainfo.xml"
 install -D -m 0644 "$HERE/data/$ID.mime.xml" "$SHARE/mime/packages/$ID.xml"
 install -D -m 0644 "$HERE/data/icons/$ID.svg" "$SHARE/icons/hicolor/scalable/apps/$ID.svg"
 for size in 64 128 256 512; do

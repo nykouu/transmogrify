@@ -1,0 +1,2007 @@
+# Translations of Transmogrify.
+# This file is distributed under the same license as Transmogrify (GPL-3.0-or-later).
+msgid ""
+msgstr ""
+"Project-Id-Version: transmogrify\n"
+"Report-Msgid-Bugs-To: https://github.com/nykouu/transmogrify/issues\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Microphone Volume"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Noise Suppression"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Voice Lock"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Rumble Filter"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Noise Gate"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Tone"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "De-Esser"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Compressor"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Auto Volume"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Limiter"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Plugin"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Makes the microphone louder or quieter"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Removes fans, keyboards and other noise"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Keeps your voice and removes other people’s"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Removes deep rumble from desks, traffic and wind"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Goes silent while you are not talking"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Makes your voice warmer, clearer or brighter"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Softens sharp S and T sounds"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Evens out loud and quiet words"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Keeps your voice equally loud when you move or speak up"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Stops shouting and laughing from distorting"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "An installed audio plugin"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Volume"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Normal"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Strong"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Strength"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Strong also ignores people talking in the background"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Background Voice Cutoff"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Strong removes voices this much quieter than yours"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Cut Below"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Higher removes more, but thins out deep voices"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Cut Sounds Below"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Set it just above the level shown while you are silent"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Reduction"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "How much quieter the background gets"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Hold"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Stays open this long after you stop, so word endings are kept"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Fade Out"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Bass"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Warmth and depth"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Clarity"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Easier to understand"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Treble"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Crisp and airy"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Amount"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Frequency"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Where the sharpness starts"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Sets the advanced values for you"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Threshold"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Anything louder is turned down"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Ratio"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "How strongly it is turned down"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Attack"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "How quickly it reacts"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Release"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "How quickly it lets go"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Make-Up Volume"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Brings the result back up"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Loudness"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Most Boost"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Limits how far a quiet voice is turned up"
+msgstr ""
+
+#: crates/transmogrify-core/src/filters.rs
+msgid "Loudest Allowed"
+msgstr ""
+
+#: crates/transmogrify/src/add_filter.rs
+msgid "Add a Filter"
+msgstr ""
+
+#: crates/transmogrify/src/add_filter.rs
+msgid "Search filters and plugins"
+msgstr ""
+
+#: crates/transmogrify/src/add_filter.rs
+msgid "Look for New Plugins"
+msgstr ""
+
+#: crates/transmogrify/src/add_filter.rs
+msgid "Built-In"
+msgstr ""
+
+#: crates/transmogrify/src/add_filter.rs
+msgid "Plugins"
+msgstr ""
+
+#: crates/transmogrify/src/add_filter.rs
+msgid "No plugins found. CLAP, VST, VST3 and LV2 plugins appear here once installed, and Windows ones once set up with yabridge"
+msgstr ""
+
+#: crates/transmogrify/src/add_filter.rs
+msgid "Nothing found"
+msgstr ""
+
+#: crates/transmogrify/src/add_filter.rs
+msgid "Looking for plugins… {} of {}"
+msgstr ""
+
+#: crates/transmogrify/src/add_filter.rs
+#: crates/transmogrify/src/processing_view.rs
+msgid "Windows plugin"
+msgstr ""
+
+#. Translators: {} is a plugin format, like VST3.
+#: crates/transmogrify/src/add_filter.rs
+msgid "Add as {}"
+msgstr ""
+
+#: crates/transmogrify/src/add_filter.rs
+msgid "Choose a Format"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "The models are already installed"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "Models"
+msgstr ""
+
+#. Translators: {} is a size in megabytes.
+#: crates/transmogrify/src/downloads.rs
+msgid "Download ({} MB)"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "Download Voice Models"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "Download Filter Models"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "Download Qwen3-TTS"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "Download RVC"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "Speech recognition and the voices run on this computer. Their models are downloaded once and kept in your data folder"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "Noise suppression and Voice Lock run on this computer. Their models are downloaded once and kept in your data folder"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "The most natural voices, made on your graphics card. Needs about 3.5 GB of graphics memory while in use"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "Lets RVC voices change yours while you speak, on your graphics card. The voices themselves are not included"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "Models installed"
+msgstr ""
+
+#: crates/transmogrify/src/downloads.rs
+msgid "The download failed. Check the network and try again"
+msgstr ""
+
+#: crates/transmogrify/src/main.rs crates/transmogrify/src/tray.rs
+#: crates/transmogrify/src/window.rs
+msgid "Transmogrify"
+msgstr ""
+
+#: crates/transmogrify/src/main.rs
+msgid "Speak in another voice"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
+msgid "New Voice"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "From a Recording"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Upload or record about ten seconds of clean English speech"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Built-In Voice"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Ten ready-made voices"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Classic Voice"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Retro computer voices in the manner of DECtalk and MacinTalk. Nothing to download"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "From a Recording, or Built In"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Voices that repeat what you say. Needs a download"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "RVC Voice"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "A .pth file. Changes your voice while you speak, with little delay"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Changes your voice while you speak. Needs a graphics card and a download"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/online_voice.rs
+msgid "Online Voice"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "ElevenLabs, Azure, Polly, Google, Uberduck or TikTok. Needs your own key"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "UTAU Voicebank"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Sings what you say, following the melody of your voice. UTAU or DiffSinger"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Sings what you say, following the melody of your voice. UTAU or DiffSinger. Needs a download"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "How Should It Sound?"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Pick a starting point"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Voice Sample"
+msgstr ""
+
+#. Translators: {} is a length in seconds, like 8.2.
+#: crates/transmogrify/src/new_voice.rs
+msgid "No sample yet"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+#: crates/transmogrify/src/processing_view.rs
+msgid "Record"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Choose File…"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/online_voice.rs
+#: crates/transmogrify/src/presets_view.rs
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Name"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "I have permission to use this person’s voice"
+msgstr ""
+
+#. Translators: {} is a length in seconds, like 8.2.
+#: crates/transmogrify/src/new_voice.rs
+msgid "{} s of audio"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/sounds_view.rs
+msgid "Stop"
+msgstr ""
+
+#. Translators: {} is a length in seconds, like 8.2.
+#: crates/transmogrify/src/new_voice.rs
+msgid "Recording… {} s"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "WAV audio"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Choose a Voice Sample"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "That file could not be read. Use a WAV file"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/online_voice.rs
+#: crates/transmogrify/src/presets_view.rs crates/transmogrify/src/window.rs
+msgid "Voice"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Index"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Optional .index file, which brings the voice closer to the original"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "RVC indexes"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "The .pth file, or the .zip it came in"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "RVC voices"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "That file is not an RVC voice that can be used"
+msgstr ""
+
+#. Translators: {} is a name, SharpVox.
+#: crates/transmogrify/src/new_voice.rs
+msgid "{} (like DECtalk)"
+msgstr ""
+
+#. Translators: {} is a name, Whackintalk.
+#: crates/transmogrify/src/new_voice.rs
+msgid "{} (like MacinTalk)"
+msgstr ""
+
+#. Translators: {} is a name, TI LPC.
+#: crates/transmogrify/src/new_voice.rs
+msgid "{} (like Speak & Spell)"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Engine"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
+msgid "Pitch"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
+msgid "Semitones above the voice’s own"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Change My Voice Live"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "The chip says what you say, as you say it"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
+msgid "Semitones above yours"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "In typed text, commands change the voice as it speaks: [:rate 250] or [:voice betty] for SharpVox and TI LPC, [[rate 250]] or [[pbas 150]] for Whackintalk"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "The voicebank’s terms allow how I will use it"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Voicebank"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "A voicebank folder, or the .zip it came in"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Folder…"
+msgstr ""
+
+#. Translators: a button that opens a .zip file.
+#: crates/transmogrify/src/new_voice.rs
+msgid "Zip…"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "That is not a UTAU or DiffSinger voicebank"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "DiffSinger voicebanks need the download for RVC voices"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/preferences.rs
+#: crates/transmogrify/src/processing_view.rs crates/transmogrify/src/window.rs
+msgid "Download…"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "From the voicebank"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Voicebank archives"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "That voicebank cannot be used"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Japanese and English UTAU voicebanks (ARPAsing) work, and DiffSinger voicebanks. Speak English: Japanese voicebanks sing it as Japanese would"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Preview"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Create"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Picture"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Optional"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
+msgid "Choose a Picture"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "The sample is short. About ten seconds works best"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "The sample is distorted. Record a little quieter"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "The sample is very quiet. Move closer to the microphone"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "This is how your new voice sounds."
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Preparing the preview…"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "The voice is not available"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
+msgid "The voice could not be saved"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "This Voicebank Needs a Vocoder"
+msgstr ""
+
+#. Translators: {} is the vocoder's name, like pc_nsf_hifigan.
+#: crates/transmogrify/src/new_voice.rs
+msgid "It sings through the vocoder “{}”, which comes apart from it as a .oudep file. Download that, then add it here. Vocoders installed for OpenUtau are found without this."
+msgstr ""
+
+#. Translators: {} is the name of a voice.
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
+msgid "Cancel"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "List of Vocoders"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Add Vocoder…"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Vocoder packages"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Vocoder"
+msgstr ""
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "That is not a vocoder"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "API Key"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Region"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Access Key ID"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Secret Access Key"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Relay Address (Optional)"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "What you say and type is sent to the relay and to TikTok."
+msgstr ""
+
+#. Translators: {} is the name of a service, such as ElevenLabs.
+#: crates/transmogrify/src/online_voice.rs
+msgid "What you say and type is sent to {}, which may charge for it."
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "TikTok has no API of its own: this goes through a free relay run by someone else, which can stop working at any time. No key is needed."
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Use the key and region of a Speech resource, such as eastus."
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Use an access key of an IAM user allowed to use Polly, and a region such as us-east-1."
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Use an API key allowed to use the Cloud Text-to-Speech API."
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Voices from your ElevenLabs library are listed."
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Uberduck’s API needs a paid plan."
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Service"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Get a Key"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Find Voices"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Model"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "About the Relay"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Find the voices first"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Finding voices…"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "The voices could not be found: {}"
+msgstr ""
+
+#. Translators: {} is a number of voices.
+#: crates/transmogrify/src/online_voice.rs
+msgid "{} voices"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+#: crates/transmogrify/src/presets_view.rs
+msgid "Save"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Remove Key"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "The keyring could not be changed"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Key saved"
+msgstr ""
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Key removed"
+msgstr ""
+
+#: crates/transmogrify/src/phrases.rs
+msgid "Type something you say often, then save it here"
+msgstr ""
+
+#: crates/transmogrify/src/phrases.rs
+msgid "Save Typed Text"
+msgstr ""
+
+#: crates/transmogrify/src/phrases.rs
+#: crates/transmogrify/src/processing_view.rs
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Remove"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Audio"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Input"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Light Mode"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Faster, but rougher speech"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Performance"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs crates/transmogrify/src/window.rs
+msgid "Fall Back to Microphone"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "If the voice stops working, switch to the real voice instead of going silent"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "When the Voice Fails"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Names and game terms for speech recognition to get right"
+msgstr ""
+
+#. Translators: {} is how many words.
+#: crates/transmogrify/src/preferences.rs
+msgid "{} words"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Words to Listen For"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Words to listen for"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "One per line, written exactly as they should appear, capitals included: names, places, game terms. Speech recognition listens for them, and writes words that sound like them this way."
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Push to Talk"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "The microphone is only on while you hold the Push to Talk key, set in Shortcuts"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "General"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Start at Login"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Your microphone is ready as soon as the computer is"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Start in the Background"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Keeps the window closed at login"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Show Tray Icon"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Open the window, mute and switch voices from the tray"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "This could not be changed"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Startup"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Tray"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Notifications"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "While the window is closed, show when you mute or switch voices"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Qwen3-TTS"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Not part of this installation"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Installed. Voices made from recordings use it"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "More natural voices from recordings, with less delay. Needs a graphics card"
+msgstr ""
+
+#. Translators: a kind of voice; RVC is a name.
+#: crates/transmogrify/src/preferences.rs
+#: crates/transmogrify/src/presets_view.rs
+msgid "RVC"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Voices that change yours while you speak. Needs a graphics card"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Installed. Add RVC voices in Presets"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Graphics Card"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Pause Before Speaking"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Seconds of silence that end a sentence. Longer keeps sentences whole, shorter answers sooner"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "System Default"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+#: crates/transmogrify/src/processing_view.rs crates/transmogrify/src/window.rs
+msgid "Microphone"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Shortcuts"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Global Shortcuts"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Keys that work while you are in another app. Your desktop asks for them and remembers them"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Your desktop does not let apps set global keys. Copy a command and tie it to a key in the desktop’s keyboard settings"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Choose Keys…"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Actions"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Copy Command"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "OSC"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Enable OSC"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Lets other programs switch voices, mute and speak text"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Listen Port"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Send To Host"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Send To Port"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Addresses start with /transmogrify/: preset, mute, source and say"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "VRChat"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Follows VRChat’s mute and an avatar parameter named TransmogrifyPreset"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Show Speech in Chatbox"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Work Beside Other OSC Tools"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "VRChat finds Transmogrify on the network (OSCQuery). Off, Transmogrify takes VRChat’s port 9001 for itself"
+msgstr ""
+
+#: crates/transmogrify/src/preferences.rs
+msgid "Profiles"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs crates/transmogrify/src/shortcuts.rs
+#: crates/transmogrify/src/window.rs
+msgid "None"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Processing only"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Built in"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs crates/transmogrify/src/shortcuts.rs
+#: crates/transmogrify/src/window.rs
+msgid "Default Voice"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Cloned"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Built-in voice"
+msgstr ""
+
+#. Translators: a kind of voice; DiffSinger is a name.
+#: crates/transmogrify/src/presets_view.rs
+msgid "DiffSinger"
+msgstr ""
+
+#. Translators: a kind of voice; UTAU is a name.
+#: crates/transmogrify/src/presets_view.rs
+msgid "UTAU"
+msgstr ""
+
+#. Translators: {} is a kind of voice, TI LPC; it changes speech live.
+#: crates/transmogrify/src/presets_view.rs
+msgid "{}, live"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Edit…"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Change Picture…"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Remove Picture"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Export…"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Delete…"
+msgstr ""
+
+#. Translators: {} is the name of a voice.
+#: crates/transmogrify/src/presets_view.rs
+msgid "Delete “{}”?"
+msgstr ""
+
+#. Translators: {} is the name of a voice.
+#: crates/transmogrify/src/presets_view.rs
+msgid "The voice and its sample will be permanently deleted"
+msgstr ""
+
+#. Translators: {} is the name of a voice.
+#: crates/transmogrify/src/presets_view.rs
+msgid "Delete"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "The voice could not be deleted"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Edit Voice"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Speed"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Semitones higher or lower"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Account"
+msgstr ""
+
+#. Translators: {} is the name of a service, such as ElevenLabs.
+#: crates/transmogrify/src/presets_view.rs
+msgid "The key for {}"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Made By"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Qwen3-TTS sounds more natural, but always speaks at its own speed"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Automatic"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Graphics Card (Qwen3-TTS)"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Processor (ZipVoice)"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Automatic Pitch"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Moves your usual pitch to the target, whoever speaks"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Target Pitch (Hz)"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "About 110 for a deep voice, 220 for a high one"
+msgstr ""
+
+#. Translators: % is for the percent the row is set in.
+#: crates/transmogrify/src/presets_view.rs
+msgid "Index Strength (%)"
+msgstr ""
+
+#. Translators: % is for the percent the row is set in.
+#: crates/transmogrify/src/presets_view.rs
+msgid "How much the voice’s index shapes the sound. More sounds closer to the voice, less is clearer"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "This voice has no index"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Consonant Protection (%)"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Keeps sounds like s, f and t clear by using less of the index for them"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Follow My Volume (%)"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "How much the voice gets louder and quieter as you do"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Semitones above the target pitch"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Semitones above the voicebank’s own voice"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Semitones. Try 12 if the voice is much higher than yours, or −12 if it is much lower"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Expression"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "How much the pitch moves. 1 is as you speak, more is livelier"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Transmogrify voices"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Export Voice"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Voice exported"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "The voice could not be exported"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Import Voice"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "That file is not a Transmogrify voice"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "This voice imitates a recording of a person. Only add voices you have permission to use"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "This voice uses one of the built-in speakers"
+msgstr ""
+
+#. Translators: {} is the name of a service, such as ElevenLabs.
+#: crates/transmogrify/src/presets_view.rs
+msgid "This voice speaks through {}, with your own key. What you say is sent there"
+msgstr ""
+
+#. Translators: {} is the name of a service, such as ElevenLabs.
+#: crates/transmogrify/src/presets_view.rs
+msgid "This voice is made on your computer, with nothing to download"
+msgstr ""
+
+#. Translators: {} is the name of a service, such as ElevenLabs.
+#: crates/transmogrify/src/presets_view.rs
+msgid "This voice sings with a UTAU or DiffSinger voicebank. Check that its terms allow how you will use it"
+msgstr ""
+
+#. Translators: {} is the name of a voice.
+#: crates/transmogrify/src/presets_view.rs
+msgid "Add “{}”?"
+msgstr ""
+
+#. Translators: {} is the name of a voice.
+#: crates/transmogrify/src/presets_view.rs
+#: crates/transmogrify/src/processing_view.rs
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Add"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Voice added"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "The voice could not be added"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "That picture could not be used"
+msgstr ""
+
+#: crates/transmogrify/src/presets_view.rs
+msgid "Pictures"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Clean Voice"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Only removes noise. Good for most microphones"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Noisy Room"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Removes fans, keyboards and rumble, and keeps your volume steady"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "People Around Me"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Keeps only your voice when others talk nearby"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "A full, even sound, as on the radio"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Broadcast"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Custom"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Starting Point"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Process Microphone"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Turn off to compare with the plain microphone"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "After Processing"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Filters"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Your voice passes through them from top to bottom"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Filters replaced"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Your own filters. Change them below"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Undo"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "None yet. Add one, or pick a starting point"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "How much it changes the volume right now"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Advanced"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Settings reset"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Filter removed"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Move Up"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Move Down"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Reset Settings"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "More"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Set for Me"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Listens to your room and picks the right setting"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Level Now"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Stay quiet for a moment…"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Noise gate set for your room"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Your Voice"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Uses your recording"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Record yourself so it knows which voice to keep"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Record Again"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Forget the Recording"
+msgstr ""
+
+#. Translators: {} is a number of seconds.
+#: crates/transmogrify/src/processing_view.rs
+msgid "Talk normally, alone… {}"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Nothing was heard. Check the microphone"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "The recording could not be saved"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Open"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Plugin Window"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "The plugin’s own controls"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "More Settings"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs
+msgid "Starting…"
+msgstr ""
+
+#. Translators: {} is what went wrong.
+#: crates/transmogrify/src/processing_view.rs
+msgid "Not working: {}"
+msgstr ""
+
+#: crates/transmogrify/src/processing_view.rs crates/transmogrify/src/window.rs
+msgid "Restart"
+msgstr ""
+
+#. Translators: {} is the name of a voice.
+#: crates/transmogrify/src/shortcuts.rs
+msgid "Voice: {}"
+msgstr ""
+
+#: crates/transmogrify/src/shortcuts.rs crates/transmogrify/src/tray.rs
+#: crates/transmogrify/src/window.rs
+msgid "Mute"
+msgstr ""
+
+#: crates/transmogrify/src/shortcuts.rs
+msgid "Push to Talk (Hold)"
+msgstr ""
+
+#: crates/transmogrify/src/shortcuts.rs
+msgid "Real or Transformed Voice"
+msgstr ""
+
+#: crates/transmogrify/src/shortcuts.rs
+msgid "Play or Pause Background Music"
+msgstr ""
+
+#: crates/transmogrify/src/shortcuts.rs
+msgid "Stop All Sounds"
+msgstr ""
+
+#. Translators: {} is the name of a sound.
+#: crates/transmogrify/src/shortcuts.rs
+msgid "Sound: {}"
+msgstr ""
+
+#. Translators: {} is a sentence the user saved.
+#: crates/transmogrify/src/shortcuts.rs
+msgid "Say: {}"
+msgstr ""
+
+#: crates/transmogrify/src/shortcuts.rs
+msgid "The desktop could not set the keys"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Remove Music"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Choose…"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Loop"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Starts over at the end"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Background Music"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Stop All"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "No sounds yet. Add some, or drop audio files here"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Soundboard"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Click a sound to play it, and again to stop it"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Soundboard Volume"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Hear Sounds Yourself"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Also while monitoring is off. Best with headphones"
+msgstr ""
+
+#. Translators: {} is the name of a sound or file.
+#: crates/transmogrify/src/sounds_view.rs
+msgid "“{}” cannot be played"
+msgstr ""
+
+#. Translators: {} is the name of a voice.
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Plays with “{}”; each voice has its own. Turn on monitoring to hear it yourself"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Playing"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "No Music"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Choose an audio file"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Pause"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Play"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Audio files"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Choose Music"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Add Sounds"
+msgstr ""
+
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Edit Sound"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "Welcome"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "Speak in Another Voice"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "Transmogrify listens to your microphone and gives other apps a new microphone that speaks in the voice you pick"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "Say Something"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "The bar moves when the microphone hears you"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "Pick Your Microphone"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "You start with your real voice. Pick another one in the Presets tab, or make your own from a short recording. Then click the big icon to switch between that voice and your real one"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "The voice models are not installed yet. Use the Download button in the main window. Until then your real voice is passed through"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs crates/transmogrify/src/window.rs
+msgid "Choose a Voice"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "Copy Device Name"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "Virtual microphone"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "Select the Virtual Mic"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "To use your voices in other apps, set the input device to this microphone"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "Next"
+msgstr ""
+
+#: crates/transmogrify/src/tour.rs
+msgid "Done"
+msgstr ""
+
+#: crates/transmogrify/src/tray.rs crates/transmogrify/src/window.rs
+msgid "Muted"
+msgstr ""
+
+#: crates/transmogrify/src/tray.rs
+msgid "Real voice"
+msgstr ""
+
+#: crates/transmogrify/src/tray.rs
+msgid "Open Transmogrify"
+msgstr ""
+
+#: crates/transmogrify/src/tray.rs
+msgid "Transformed Voice"
+msgstr ""
+
+#: crates/transmogrify/src/tray.rs crates/transmogrify/src/window.rs
+msgid "Monitor Output"
+msgstr ""
+
+#: crates/transmogrify/src/tray.rs crates/transmogrify/src/window.rs
+msgid "Quit"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Transmogrify Mic"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Type to speak"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Speak"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Quick Phrases"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Try Again"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Audio Not Available"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Presets"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Processing"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Sounds"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "New Voice…"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Import Voice…"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Download Voice Models…"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Preferences"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Show Welcome Tour"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "About Transmogrify"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Main Menu"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Stop Monitoring"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "An older version is still running"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "The tray icon is not available on this desktop"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Your real voice is live"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Others hear nothing until you unmute"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Unmuted"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Real Voice"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "The microphone filters need a small download"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "RVC voices need a download"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Voice models are not installed yet"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "New models are available"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "The voice could not be started"
+msgstr ""
+
+#. Translators: {} says what went wrong, in English.
+#: crates/transmogrify/src/window.rs
+msgid "The online voice cannot be used: {}"
+msgstr ""
+
+#. Translators: {} says what went wrong, in English.
+#: crates/transmogrify/src/window.rs
+msgid "This voice could not be used on the graphics card"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "This voice’s model is not installed. Download it from the menu"
+msgstr ""
+
+#. Translators: {} says what went wrong, in English.
+#: crates/transmogrify/src/window.rs
+msgid "The voice could not speak: {}"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "The graphics card could not speak, so the processor does it now"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Switched to Real Voice"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "The voice stopped working, so your real voice is live"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Voice Output Paused"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "The voice stopped working, so the microphone is silent"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Unmute"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "VRChat cannot find Transmogrify on this network, so it uses port 9001"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "OSC could not start: its port is in use by another program"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Choose a voice in Presets to speak text"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "This voice changes what you say, and cannot read text"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Passthrough"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Your real voice, with processing only"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Click icon to toggle voice"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Loading the voice…"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "The voice stopped. Click icon for your real voice"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Your real voice is passed through"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Use Real Voice"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Use Voice"
+msgstr ""
+
+#: crates/transmogrify/src/window.rs
+msgid "Audio error, check the microphone"
+msgstr ""
+
+#. Translators: {} is a key, such as Ctrl+Space.
+#: crates/transmogrify/src/window.rs
+msgid "Hold {} to talk"
+msgstr ""
+
+#. Translators: {} is a key, such as Ctrl+Space.
+#: crates/transmogrify/src/window.rs
+msgid "Push to talk: the microphone is off"
+msgstr ""
+
+#. Translators: {} is a number of milliseconds.
+#: crates/transmogrify/src/window.rs
+msgid "Latency {} ms"
+msgstr ""
+
+#. Translators: {} is a number of milliseconds.
+#: crates/transmogrify/src/window.rs
+msgid "Light"
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.desktop
+msgid "voice;changer;microphone;tts;"
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.metainfo.xml
+msgid "Transmogrify listens to your microphone and publishes a virtual one that other apps can use, with your own voice cleaned up or another voice speaking your words. Everything runs on your own computer, unless you choose an online voice."
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.metainfo.xml
+msgid "Make a voice from a short recording, or use one of the built-in voices"
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.metainfo.xml
+msgid "Type text and have it spoken"
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.metainfo.xml
+msgid "Use voices of ElevenLabs, Microsoft Azure, Amazon Polly, Google Cloud, Uberduck or TikTok with your own key"
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.metainfo.xml
+msgid "Clean up your microphone with noise suppression, a gate, a compressor and more"
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.metainfo.xml
+msgid "Add your own CLAP, LV2 and VST plugins"
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.metainfo.xml
+msgid "Play sounds and looping music under your voice"
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.metainfo.xml
+msgid "Switch voices from other programs through OSC"
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.metainfo.xml
+msgid "The voice that is live"
+msgstr ""
+
+#: data/io.github.nykouu.Transmogrify.metainfo.xml
+msgid "Filters for the microphone"
+msgstr ""

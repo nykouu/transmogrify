@@ -17,6 +17,9 @@ files=(
   "$prefix/icons/hicolor/scalable/apps/$id.svg"
   "$prefix/mime/packages/$id.xml"
 )
+for lang in $(grep -v '^#' po/LINGUAS); do
+  files+=("$prefix/locale/$lang/LC_MESSAGES/transmogrify.mo")
+done
 
 refresh() {
   command -v update-desktop-database >/dev/null && update-desktop-database "$prefix/applications" || true
@@ -33,7 +36,18 @@ fi
 
 cargo build --release -p transmogrify
 install -Dm755 target/release/transmogrify "${files[0]}"
-install -Dm644 "data/$id.desktop" "${files[1]}"
+desktop="data/$id.desktop"
+if command -v msgfmt >/dev/null; then
+  po/build.sh target/translations
+  for lang in $(grep -v '^#' po/LINGUAS); do
+    install -Dm644 "target/translations/locale/$lang/LC_MESSAGES/transmogrify.mo" \
+      "$prefix/locale/$lang/LC_MESSAGES/transmogrify.mo"
+  done
+  desktop="target/translations/$id.desktop"
+else
+  echo "msgfmt (gettext) not found: installing without translations"
+fi
+install -Dm644 "$desktop" "${files[1]}"
 install -Dm644 "data/icons/$id.svg" "${files[2]}"
 install -Dm644 "data/$id.mime.xml" "${files[3]}"
 refresh

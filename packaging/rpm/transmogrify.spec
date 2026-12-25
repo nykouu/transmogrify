@@ -31,6 +31,7 @@ BuildRequires:  pkgconfig(gtk4) >= 4.14
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.5
 BuildRequires:  pkgconfig(libpipewire-0.3) >= 1.0
 BuildRequires:  desktop-file-utils
+BuildRequires:  gettext
 
 Requires:       hicolor-icon-theme
 Requires:       pipewire
@@ -67,6 +68,8 @@ cargo build --release --locked --offline -p transmogrify
 # (only there if it was in the source tarball, see make-sources.sh)
 echo "%{_bindir}/transmogrify" > files
 [ ! -d %{buildroot}%{_prefix}/lib/transmogrify ] || echo "%{_prefix}/lib/transmogrify" >> files
+%find_lang %{name}
+cat %{name}.lang >> files
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.nykouu.Transmogrify.desktop

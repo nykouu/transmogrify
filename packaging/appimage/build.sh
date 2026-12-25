@@ -49,6 +49,12 @@ fi
 # Plugins run in a second copy of the program. Started through the bundled
 # loader, /proc/self/exe is not the program, so say where it is.
 echo 'TRANSMOGRIFY_PLUGIN_HOST=${SHARUN_DIR}/bin/transmogrify' >> AppDir/.env
+# The translations, and where they are.
+for mo in /usr/share/locale/*/LC_MESSAGES/transmogrify.mo; do
+    lang=$(basename "$(dirname "$(dirname "$mo")")")
+    install -D -m 0644 "$mo" "AppDir/share/locale/$lang/LC_MESSAGES/transmogrify.mo"
+done
+echo 'TRANSMOGRIFY_LOCALEDIR=${SHARUN_DIR}/share/locale' >> AppDir/.env
 qwen=$(cd AppDir && find . -name libqwen.so | head -n 1)
 [ -z "$qwen" ] || echo "TRANSMOGRIFY_QWEN=\${SHARUN_DIR}/${qwen#./}" >> AppDir/.env
 ./quick-sharun --make-appimage

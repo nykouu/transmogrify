@@ -11,7 +11,7 @@ if [ "${1:-}" = deps ]; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config dpkg-dev \
-        clang libclang-dev libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev desktop-file-utils appstream
+        clang libclang-dev libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev desktop-file-utils appstream gettext python3
     exit 0
 fi
 OUT=$(realpath -m "${1:-$ROOT/out}")
@@ -20,6 +20,8 @@ if ! command -v cargo >/dev/null; then
     . "$HOME/.cargo/env"
 fi
 command -v cargo-deb >/dev/null || cargo install --locked cargo-deb
+# The translations, which the package's assets list (crates/transmogrify/Cargo.toml).
+po/build.sh target/translations
 if [ -f prebuilt/libqwen.so ]; then
     cargo deb --locked -p transmogrify --variant qwen
 else

@@ -225,7 +225,7 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
-          pacman -Syu --noconfirm --needed base-devel git cargo clang wget patchelf strace xorg-server-xvfb \
+          pacman -Syu --noconfirm --needed base-devel git cargo clang gettext wget patchelf strace xorg-server-xvfb \
             gtk4 libadwaita pipewire lilv librsvg hicolor-icon-theme
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8

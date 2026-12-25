@@ -483,11 +483,21 @@ redistributing a model with the app.
 
 ## Translations
 
-Every user-visible string goes through `tr()` in `crates/transmogrify/src/i18n.rs`.
-Source files with strings are listed in `po/POTFILES.in`. To refresh the
-template (gettext 0.24 or newer understands Rust):
+Transmogrify is translated into German, Spanish, French and Brazilian
+Portuguese. It follows the language of your desktop. These first translations
+were machine-made, so corrections from native speakers are welcome.
 
-```sh
-xgettext --language=Rust --keyword=tr --keyword=label --from-code=UTF-8 \
-  --files-from=po/POTFILES.in --output=po/transmogrify.pot
-```
+Every user-visible string goes through `tr()` in
+`crates/transmogrify/src/i18n.rs` (and the filters' names through `label()`
+in the core library), in the files listed in `po/POTFILES.in`. The launcher
+entry and the metainfo are translated too.
+
+- `python3 po/extract.py` refreshes the template, `po/transmogrify.pot`,
+  after strings change; CI fails while it is out of date. Then update a
+  translation with `msgmerge --update po/de.po po/transmogrify.pot`.
+- A new language: `msginit -i po/transmogrify.pot -o po/xx.po -l xx`, and add
+  `xx` to `po/LINGUAS`.
+- `po/build.sh` compiles them into `target/translations`; `install.sh` and
+  the packages use it, and need gettext (`msgfmt`) to build.
+- To try one without installing:
+  `po/build.sh && TRANSMOGRIFY_LOCALEDIR=target/translations/locale LANGUAGE=fr target/release/transmogrify`.

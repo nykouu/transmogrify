@@ -11,9 +11,37 @@ const LOCALE_DIR: &str = match option_env!("TRANSMOGRIFY_LOCALEDIR") {
     None => "/usr/share/locale",
 };
 
+/// Where the translations are: where `TRANSMOGRIFY_LOCALEDIR` says while
+/// running (the AppImage), beside the program (`<prefix>/bin` and
+/// `<prefix>/share/locale`, wherever it was installed), or else where
+/// packaging said when building.
+fn locale_dir() -> std::path::PathBuf {
+    if let Some(dir) = std::env::var_os("TRANSMOGRIFY_LOCALEDIR").filter(|dir| !dir.is_empty()) {
+        return dir.into();
+    }
+    let beside = std::env::current_exe().ok().and_then(|exe| {
+        let exe = exe.canonicalize().unwrap_or(exe);
+        let dir = exe.parent()?.parent()?.join("share").join("locale");
+        dir.is_dir().then_some(dir)
+    });
+    // Only if ours are there: /usr/local/share/locale is there anyway.
+    let ours = |dir: &std::path::PathBuf| {
+        std::fs::read_dir(dir).is_ok_and(|languages| {
+            languages.flatten().any(|language| {
+                language
+                    .path()
+                    .join("LC_MESSAGES")
+                    .join(format!("{GETTEXT_DOMAIN}.mo"))
+                    .is_file()
+            })
+        })
+    };
+    beside.filter(ours).unwrap_or_else(|| LOCALE_DIR.into())
+}
+
 pub fn init() {
     setlocale(LocaleCategory::LcAll, "");
-    if let Err(err) = bindtextdomain(GETTEXT_DOMAIN, LOCALE_DIR) {
+    if let Err(err) = bindtextdomain(GETTEXT_DOMAIN, locale_dir()) {
         log::warn!("could not bind the translation domain: {err}");
     }
     let _ = bind_textdomain_codeset(GETTEXT_DOMAIN, "UTF-8");

@@ -26,8 +26,14 @@ jobs:
         run: . "$HOME/.cargo/env" && cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests
         run: . "$HOME/.cargo/env" && cargo test --locked --workspace
+      - name: Translations
+        run: |
+          python3 po/extract.py --check
+          po/build.sh target/translations
       - name: Validate desktop entry and AppStream data
         run: |
           desktop-file-validate data/io.github.nykouu.Transmogrify.desktop
           appstreamcli validate --no-net data/io.github.nykouu.Transmogrify.metainfo.xml
+          desktop-file-validate target/translations/io.github.nykouu.Transmogrify.desktop
+          appstreamcli validate --no-net target/translations/io.github.nykouu.Transmogrify.metainfo.xml
           packaging/check-version.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
