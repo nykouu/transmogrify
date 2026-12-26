@@ -133,7 +133,7 @@ fn distance_db(samples: &[f32], segments: &[(usize, usize)]) -> f32 {
             sum += part.iter().map(|s| s * s).sum::<f32>();
             count += part.len();
         }
-        (count >= STT_RATE as usize / 5).then(|| sum / count as f32)
+        (count >= STT_RATE as usize / 5).then_some(sum / count as f32)
     };
     let inside = power(&mut segments.iter().map(|&(a, b)| &samples[a..b]));
     let mut gaps = Vec::new();

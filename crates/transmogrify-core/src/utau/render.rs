@@ -229,7 +229,7 @@ fn pulses(sound: &[f32]) -> Pulses {
     let mut periods = Vec::new();
     let period_at = |at: usize| {
         let hz = voiced.get(at / FRAME).copied().unwrap_or(0.0);
-        (hz > 0.0).then(|| (RATE as f32 / hz) as usize)
+        (hz > 0.0).then_some((RATE as f32 / hz) as usize)
     };
     let mut at = 0;
     while at < sound.len() {
