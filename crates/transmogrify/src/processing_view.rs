@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use transmogrify_core::chain::{
     ChainCommand, ChainConfig, ChainEvent, Recipe, StageConfig, StageStatus,
 };
@@ -326,10 +326,9 @@ pub fn rebuild(state: &Rc<State>) {
         view.filters.remove(&old.row);
     }
     let config = state.processing.borrow().clone();
-    let last = config.stages.len().saturating_sub(1);
     view.syncing.set(true);
-    for (position, stage) in config.stages.iter().enumerate() {
-        let row = stage_row(state, stage, position == 0, position == last);
+    for stage in &config.stages {
+        let row = stage_row(state, stage);
         row.row
             .set_expanded(stage.enabled && open.contains(&stage.id));
         view.filters.add(&row.row);
@@ -357,7 +356,7 @@ pub fn reveal(state: &State, id: u32) {
     }
 }
 
-fn stage_row(state: &Rc<State>, stage: &StageConfig, first: bool, last: bool) -> Rc<StageRow> {
+fn stage_row(state: &Rc<State>, stage: &StageConfig) -> Rc<StageRow> {
     let id = stage.id;
     let kind = stage.kind;
     let (title, summary) = match &stage.plugin {
@@ -424,7 +423,8 @@ fn stage_row(state: &Rc<State>, stage: &StageConfig, first: bool, last: bool) ->
     });
     row.add_suffix(&reduction);
     row.add_suffix(&fix);
-    row.add_suffix(&stage_menu(state, id, first, last));
+    row.add_suffix(&stage_menu(state, id));
+    reorderable(state, &row, id);
 
     let this = StageRow {
         row,
@@ -492,7 +492,107 @@ fn fold(owner: &adw::ExpanderRow, title: &str, rows: Vec<gtk::Widget>) {
     });
 }
 
-fn stage_menu(state: &Rc<State>, id: u32, first: bool, last: bool) -> gtk::MenuButton {
+/// Moves a filter by dragging its handle onto another, or with Alt+Up and
+/// Alt+Down.
+fn reorderable(state: &Rc<State>, row: &adw::ExpanderRow, id: u32) {
+    let handle = gtk::Image::builder()
+        .icon_name("list-drag-handle-symbolic")
+        .css_classes(["dimmed"])
+        .tooltip_text(tr("Drag to change the order"))
+        .build();
+    row.add_prefix(&handle);
+    let drag = gtk::DragSource::new();
+    drag.set_actions(gdk::DragAction::MOVE);
+    drag.connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&id.to_value())));
+    drag.connect_drag_begin({
+        let row = row.downgrade();
+        move |drag, _| {
+            if let Some(row) = row.upgrade() {
+                let picture = gtk::WidgetPaintable::new(Some(&row));
+                drag.set_icon(Some(&picture), 24, 24);
+            }
+        }
+    });
+    handle.add_controller(drag);
+
+    let drop = gtk::DropTarget::new(u32::static_type(), gdk::DragAction::MOVE);
+    drop.connect_drop({
+        let state = Rc::downgrade(state);
+        let row = row.downgrade();
+        move |_, value, _, y| {
+            let (Some(state), Some(row), Ok(moved)) =
+                (state.upgrade(), row.upgrade(), value.get::<u32>())
+            else {
+                return false;
+            };
+            if moved == id {
+                return false;
+            }
+            let Some(at) = state
+                .processing
+                .borrow()
+                .stages
+                .iter()
+                .position(|s| s.id == id)
+            else {
+                return false;
+            };
+            // The top half of a row puts it before, the bottom half after.
+            let to = if y < f64::from(row.height()) / 2.0 {
+                at
+            } else {
+                at + 1
+            };
+            move_stage(&state, moved, to);
+            true
+        }
+    });
+    row.add_controller(drop);
+
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed({
+        let state = Rc::downgrade(state);
+        move |_, key, _, modifiers| {
+            let later = match key {
+                gdk::Key::Up => false,
+                gdk::Key::Down => true,
+                _ => return glib::Propagation::Proceed,
+            };
+            if !modifiers.contains(gdk::ModifierType::ALT_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(state) = state.upgrade() {
+                state.processing.borrow_mut().shift(id, later);
+                changed(&state);
+                rebuild(&state);
+                reveal_focus(&state, id);
+            }
+            glib::Propagation::Stop
+        }
+    });
+    row.add_controller(keys);
+}
+
+fn move_stage(state: &Rc<State>, id: u32, to: usize) {
+    // Not while the drop is still being handled: its row is replaced.
+    let state = Rc::downgrade(state);
+    glib::idle_add_local_once(move || {
+        if let Some(state) = state.upgrade() {
+            state.processing.borrow_mut().move_to(id, to);
+            changed(&state);
+            rebuild(&state);
+        }
+    });
+}
+
+/// Keeps the keyboard on a filter that moved.
+fn reveal_focus(state: &State, id: u32) {
+    if let Some(row) = state.processing_view.rows.borrow().get(&id) {
+        row.row.grab_focus();
+    }
+}
+
+fn stage_menu(state: &Rc<State>, id: u32) -> gtk::MenuButton {
     let actions = gio::SimpleActionGroup::new();
     let add = |name: &str, enabled: bool, run: fn(&Rc<State>, u32)| {
         let action = gio::SimpleAction::new(name, None);
@@ -509,16 +609,6 @@ fn stage_menu(state: &Rc<State>, id: u32, first: bool, last: bool) -> gtk::MenuB
         });
         actions.add_action(&action);
     };
-    add("up", !first, |state, id| {
-        state.processing.borrow_mut().shift(id, false);
-        changed(state);
-        rebuild(state);
-    });
-    add("down", !last, |state, id| {
-        state.processing.borrow_mut().shift(id, true);
-        changed(state);
-        rebuild(state);
-    });
     add("reset", true, |state, id| {
         let old = state.processing.borrow().clone();
         if let Some(stage) = state.processing.borrow_mut().stage_mut(id) {
@@ -547,14 +637,8 @@ fn stage_menu(state: &Rc<State>, id: u32, first: bool, last: bool) -> gtk::MenuB
         offer_undo(state, old, &tr("Filter removed"));
     });
     let menu = gio::Menu::new();
-    let order = gio::Menu::new();
-    order.append(Some(&tr("Move Up")), Some("stage.up"));
-    order.append(Some(&tr("Move Down")), Some("stage.down"));
-    menu.append_section(None, &order);
-    let rest = gio::Menu::new();
-    rest.append(Some(&tr("Reset Settings")), Some("stage.reset"));
-    rest.append(Some(&tr("Remove")), Some("stage.remove"));
-    menu.append_section(None, &rest);
+    menu.append(Some(&tr("Reset Settings")), Some("stage.reset"));
+    menu.append(Some(&tr("Remove")), Some("stage.remove"));
     let button = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
         .tooltip_text(tr("More"))

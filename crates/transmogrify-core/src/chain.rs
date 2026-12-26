@@ -196,6 +196,16 @@ impl ChainConfig {
         self.stages.retain(|stage| stage.id != id);
     }
 
+    /// Moves a stage to `to`, a position counted before it is taken out:
+    /// 0 is first, the number of stages is last.
+    pub fn move_to(&mut self, id: u32, to: usize) {
+        if let Some(at) = self.stages.iter().position(|stage| stage.id == id) {
+            let stage = self.stages.remove(at);
+            let to = if to > at { to - 1 } else { to };
+            self.stages.insert(to.min(self.stages.len()), stage);
+        }
+    }
+
     /// Moves a stage one place towards the start or the end.
     pub fn shift(&mut self, id: u32, later: bool) {
         if let Some(at) = self.stages.iter().position(|stage| stage.id == id) {
@@ -821,6 +831,17 @@ mod tests {
         config.shift(1, false);
         config.shift(6, true);
         assert_eq!(config, before);
+        // Dragged: before the third, and to the end, and back.
+        let ids = |config: &ChainConfig| config.stages.iter().map(|s| s.id).collect::<Vec<_>>();
+        let order = ids(&config);
+        config.move_to(order[0], 2);
+        assert_eq!(ids(&config)[..2], [order[1], order[0]]);
+        config.move_to(order[0], 0);
+        assert_eq!(ids(&config), order);
+        config.move_to(order[0], order.len());
+        assert_eq!(ids(&config).last(), Some(&order[0]));
+        config.move_to(order[0], 0);
+        assert_eq!(ids(&config), order);
     }
 
     #[test]
