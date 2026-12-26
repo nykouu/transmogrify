@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!-- Which parts of the metainfo are translated: the same everywhere, rather
+     than whatever rules the installed gettext or AppStream bring. Release
+     notes are left in English. -->
+<its:rules xmlns:its="http://www.w3.org/2005/11/its" version="2.0">
+  <its:translateRule selector="/component" translate="no"/>
+  <its:translateRule selector="/component/name |
+                               /component/summary |
+                               /component/description |
+                               /component/screenshots/screenshot/caption"
+                     translate="yes"/>
+</its:rules>

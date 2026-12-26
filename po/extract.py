@@ -151,11 +151,14 @@ def template():
         rust = Path(tmp) / "rust.pot"
         rust.write_text(HEADER + "\n" + rust_template(), encoding="utf-8")
         data = Path(tmp) / "data.pot"
-        subprocess.run(
-            ["xgettext", "--from-code=UTF-8", "--no-wrap", "--add-comments=Translators",
-             "--package-name=transmogrify", "-o", str(data), *DATA],
-            cwd=ROOT, check=True, stderr=subprocess.DEVNULL,
-        )
+        # The metainfo with rules of our own: an installed AppStream
+        # brings rules that would pick other parts of it.
+        for source, more in ((DATA[0], []), (DATA[1], ["--its=po/metainfo.its", "--join-existing"])):
+            subprocess.run(
+                ["xgettext", "--from-code=UTF-8", "--no-wrap", "--add-comments=Translators",
+                 "--package-name=transmogrify", *more, "-o", str(data), source],
+                cwd=ROOT, check=True, stderr=subprocess.DEVNULL,
+            )
         both = Path(tmp) / "both.pot"
         subprocess.run(
             ["msgcat", "--use-first", "--no-wrap", "--sort-by-file", "--add-location=file", "-o", str(both),
