@@ -4,10 +4,10 @@ msgid ""
 msgstr ""
 "Project-Id-Version: transmogrify\n"
 "Report-Msgid-Bugs-To: https://github.com/nykouu/transmogrify/issues\n"
-"Language: es\n"
-"Language-Team: Spanish\n"
-"Last-Translator: Claude (machine translation, please review)\n"
 "PO-Revision-Date: 2026-12-25 16:30-0600\n"
+"Last-Translator: Claude (machine translation, please review)\n"
+"Language-Team: Spanish\n"
+"Language: es\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -361,6 +361,105 @@ msgstr "Modelos instalados"
 msgid "The download failed. Check the network and try again"
 msgstr "La descarga falló. Comprueba la red e inténtalo de nuevo"
 
+#. Translators: the filter profile every voice uses unless told otherwise.
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "Standard"
+msgstr "Estándar"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+#: crates/transmogrify/src/processing_view.rs
+msgid "Filters"
+msgstr "Filtros"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "The filter profile this voice uses. Edit them on the Processing page"
+msgstr "El perfil de filtros de esta voz. Se edita en la página Procesado"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "New Profile…"
+msgstr "Nuevo perfil…"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "Rename…"
+msgstr "Cambiar nombre…"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+#: crates/transmogrify/src/phrases.rs
+#: crates/transmogrify/src/processing_view.rs
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Remove"
+msgstr "Quitar"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "Profile Options"
+msgstr "Opciones del perfil"
+
+#. Translators: {} is the name of a voice, which uses these filters.
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "For {}"
+msgstr "Para {}"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
+msgid "The voice could not be saved"
+msgstr "No se pudo guardar la voz"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "Rename Profile"
+msgstr "Cambiar nombre del perfil"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "New Filter Profile"
+msgstr "Nuevo perfil de filtros"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "It starts with the filters shown now, and the voice in use switches to it"
+msgstr "Empieza con los filtros que se ven ahora, y la voz en uso pasa a usarlo"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/online_voice.rs
+#: crates/transmogrify/src/presets_view.rs
+#: crates/transmogrify/src/sounds_view.rs
+msgid "Name"
+msgstr "Nombre"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "Rename"
+msgstr "Cambiar nombre"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+#: crates/transmogrify/src/new_voice.rs
+msgid "Create"
+msgstr "Crear"
+
+#. Translators: {} is the name of a voice.
+#: crates/transmogrify/src/filter_profiles_ui.rs
+#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "The profile could not be saved"
+msgstr "No se pudo guardar el perfil"
+
+#. Translators: {} is the name of a filter profile.
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "Remove “{}”?"
+msgstr "¿Quitar «{}»?"
+
+#. Translators: {} is the name of a filter profile.
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "The voices that use it will use the standard filters"
+msgstr "Las voces que lo usan pasarán a los filtros estándar"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "Its voice will use the standard filters"
+msgstr "Su voz pasará a los filtros estándar"
+
+#: crates/transmogrify/src/filter_profiles_ui.rs
+msgid "The profile could not be removed"
+msgstr "No se pudo quitar el perfil"
+
 #: crates/transmogrify/src/main.rs crates/transmogrify/src/tray.rs
 #: crates/transmogrify/src/window.rs
 msgid "Transmogrify"
@@ -389,6 +488,14 @@ msgstr "Voz integrada"
 #: crates/transmogrify/src/new_voice.rs
 msgid "Ten ready-made voices"
 msgstr "Diez voces listas para usar"
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Your Own Voice"
+msgstr "Tu propia voz"
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "Your microphone with filters of its own, to switch between them like voices"
+msgstr "Tu micrófono con sus propios filtros, para cambiar entre ellos como entre voces"
 
 #: crates/transmogrify/src/new_voice.rs
 msgid "Classic Voice"
@@ -464,12 +571,6 @@ msgstr "Grabar"
 msgid "Choose File…"
 msgstr "Elegir archivo…"
 
-#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/online_voice.rs
-#: crates/transmogrify/src/presets_view.rs
-#: crates/transmogrify/src/sounds_view.rs
-msgid "Name"
-msgstr "Nombre"
-
 #: crates/transmogrify/src/new_voice.rs
 msgid "I have permission to use this person’s voice"
 msgstr "Tengo permiso para usar la voz de esta persona"
@@ -504,6 +605,10 @@ msgstr "No se pudo leer ese archivo. Usa un archivo WAV"
 #: crates/transmogrify/src/presets_view.rs crates/transmogrify/src/window.rs
 msgid "Voice"
 msgstr "Voz"
+
+#: crates/transmogrify/src/new_voice.rs
+msgid "New filter profiles are made on the Processing page"
+msgstr "Los perfiles de filtros nuevos se crean en la página Procesado"
 
 #: crates/transmogrify/src/new_voice.rs
 msgid "Index"
@@ -627,10 +732,6 @@ msgid "Preview"
 msgstr "Vista previa"
 
 #: crates/transmogrify/src/new_voice.rs
-msgid "Create"
-msgstr "Crear"
-
-#: crates/transmogrify/src/new_voice.rs
 msgid "Picture"
 msgstr "Imagen"
 
@@ -666,10 +767,6 @@ msgstr "Preparando la vista previa…"
 msgid "The voice is not available"
 msgstr "La voz no está disponible"
 
-#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
-msgid "The voice could not be saved"
-msgstr "No se pudo guardar la voz"
-
 #: crates/transmogrify/src/new_voice.rs
 msgid "This Voicebank Needs a Vocoder"
 msgstr "Este banco de voz necesita un vocoder"
@@ -678,11 +775,6 @@ msgstr "Este banco de voz necesita un vocoder"
 #: crates/transmogrify/src/new_voice.rs
 msgid "It sings through the vocoder “{}”, which comes apart from it as a .oudep file. Download that, then add it here. Vocoders installed for OpenUtau are found without this."
 msgstr "Canta a través del vocoder «{}», que viene aparte como archivo .oudep. Descárgalo y añádelo aquí. Los vocoders instalados para OpenUtau se encuentran sin esto."
-
-#. Translators: {} is the name of a voice.
-#: crates/transmogrify/src/new_voice.rs crates/transmogrify/src/presets_view.rs
-msgid "Cancel"
-msgstr "Cancelar"
 
 #: crates/transmogrify/src/new_voice.rs
 msgid "List of Vocoders"
@@ -822,12 +914,6 @@ msgstr "Escribe algo que digas a menudo y guárdalo aquí"
 #: crates/transmogrify/src/phrases.rs
 msgid "Save Typed Text"
 msgstr "Guardar texto escrito"
-
-#: crates/transmogrify/src/phrases.rs
-#: crates/transmogrify/src/processing_view.rs
-#: crates/transmogrify/src/sounds_view.rs
-msgid "Remove"
-msgstr "Quitar"
 
 #: crates/transmogrify/src/preferences.rs
 msgid "Audio"
@@ -1110,6 +1196,11 @@ msgstr ""
 msgid "{}, live"
 msgstr "{}, en directo"
 
+#. Translators: a kind of voice: the user's own, with filters.
+#: crates/transmogrify/src/presets_view.rs
+msgid "Your voice"
+msgstr "Tu voz"
+
 #: crates/transmogrify/src/presets_view.rs
 #: crates/transmogrify/src/sounds_view.rs
 msgid "Edit…"
@@ -1301,6 +1392,11 @@ msgstr "Esta voz se genera en tu ordenador, sin nada que descargar"
 
 #. Translators: {} is the name of a service, such as ElevenLabs.
 #: crates/transmogrify/src/presets_view.rs
+msgid "This is your own voice, with filters of your choice"
+msgstr "Es tu propia voz, con los filtros que elijas"
+
+#. Translators: {} is the name of a service, such as ElevenLabs.
+#: crates/transmogrify/src/presets_view.rs
 msgid "This voice sings with a UTAU or DiffSinger voicebank. Check that its terms allow how you will use it"
 msgstr "Esta voz canta con un banco de voz UTAU o DiffSinger. Comprueba que sus condiciones permiten el uso que le darás"
 
@@ -1381,12 +1477,12 @@ msgid "Turn off to compare with the plain microphone"
 msgstr "Desactívalo para comparar con el micrófono sin procesar"
 
 #: crates/transmogrify/src/processing_view.rs
-msgid "After Processing"
-msgstr "Tras el procesamiento"
+msgid "Filter Profile"
+msgstr "Perfil de filtros"
 
 #: crates/transmogrify/src/processing_view.rs
-msgid "Filters"
-msgstr "Filtros"
+msgid "After Processing"
+msgstr "Tras el procesamiento"
 
 #: crates/transmogrify/src/processing_view.rs
 msgid "Your voice passes through them from top to bottom"
@@ -1417,20 +1513,16 @@ msgid "Advanced"
 msgstr "Avanzado"
 
 #: crates/transmogrify/src/processing_view.rs
+msgid "Drag to change the order"
+msgstr "Arrastra para cambiar el orden"
+
+#: crates/transmogrify/src/processing_view.rs
 msgid "Settings reset"
 msgstr "Ajustes restablecidos"
 
 #: crates/transmogrify/src/processing_view.rs
 msgid "Filter removed"
 msgstr "Filtro quitado"
-
-#: crates/transmogrify/src/processing_view.rs
-msgid "Move Up"
-msgstr "Subir"
-
-#: crates/transmogrify/src/processing_view.rs
-msgid "Move Down"
-msgstr "Bajar"
 
 #: crates/transmogrify/src/processing_view.rs
 msgid "Reset Settings"

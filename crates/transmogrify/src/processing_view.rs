@@ -50,6 +50,9 @@ enum PluginControl {
 
 pub struct ProcessingView {
     pub page: gtk::ScrolledWindow,
+    /// The filter profile of the voice in use, and the ids in its list.
+    pub(crate) profile: adw::ComboRow,
+    pub(crate) profile_ids: RefCell<Vec<String>>,
     recipe: adw::ComboRow,
     enabled: adw::SwitchRow,
     before: gtk::LevelBar,
@@ -59,7 +62,7 @@ pub struct ProcessingView {
     infos: RefCell<HashMap<u32, PluginInfo>>,
     status: RefCell<HashMap<u32, StageStatus>>,
     /// Widgets are being set from the configuration, not by the user.
-    syncing: Cell<bool>,
+    pub(crate) syncing: Cell<bool>,
     /// The recorder is in use.
     busy: Cell<bool>,
     save_timer: RefCell<Option<glib::SourceId>>,
@@ -104,7 +107,10 @@ impl ProcessingView {
             .title(tr("Process Microphone"))
             .subtitle(tr("Turn off to compare with the plain microphone"))
             .build();
+        let profile = adw::ComboRow::builder().title(tr("Filter Profile")).build();
+        profile.add_suffix(&crate::filter_profiles_ui::menu_button());
         let start = adw::PreferencesGroup::new();
+        start.add(&profile);
         start.add(&recipe);
         start.add(&enabled);
 
@@ -158,6 +164,8 @@ impl ProcessingView {
             .build();
         Self {
             page,
+            profile,
+            profile_ids: RefCell::default(),
             recipe,
             enabled,
             before,
@@ -230,11 +238,12 @@ pub fn connect(state: &Rc<State>) {
         move |_, _| add_filter::present(&state)
     });
     state.widgets.window.add_action(&add);
+    crate::filter_profiles_ui::connect(state);
     rebuild(state);
 }
 
 /// Applies a different set of filters. `old` is what was there before.
-fn replaced(state: &Rc<State>, old: &ChainConfig) {
+pub(crate) fn replaced(state: &Rc<State>, old: &ChainConfig) {
     let kept: HashSet<u32> = state
         .processing
         .borrow()
@@ -271,7 +280,7 @@ fn save_soon(state: &Rc<State>) {
         move || {
             if let Some(state) = state.upgrade() {
                 state.processing_view.save_timer.replace(None);
-                state.processing.borrow().save();
+                state.save_filters();
             }
         }
     });
@@ -303,10 +312,15 @@ fn offer_undo(state: &Rc<State>, old: ChainConfig, message: &str) {
         .title(message)
         .button_label(tr("Undo"))
         .build();
+    let profile = state.filter_profile.borrow().clone();
     toast.connect_button_clicked({
         let state = Rc::downgrade(state);
         move |_| {
-            if let Some(state) = state.upgrade() {
+            // The filters of another profile are shown now.
+            if let Some(state) = state
+                .upgrade()
+                .filter(|s| *s.filter_profile.borrow() == profile)
+            {
                 let undone = state.processing.replace(old.clone());
                 replaced(&state, &undone);
             }

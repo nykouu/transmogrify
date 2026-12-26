@@ -7,6 +7,7 @@ mod add_filter;
 mod autostart;
 mod control;
 mod downloads;
+mod filter_profiles_ui;
 mod i18n;
 mod new_voice;
 mod online_voice;

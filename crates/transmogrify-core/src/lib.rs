@@ -8,6 +8,7 @@ pub mod classic;
 pub mod cloud;
 pub mod denoise;
 pub mod diffsinger;
+pub mod filter_profiles;
 pub mod filters;
 pub mod hotwords;
 pub mod live;

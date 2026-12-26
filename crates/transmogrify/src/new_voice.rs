@@ -92,6 +92,12 @@ pub fn present(state: &Rc<State>) {
     }
 
     methods.append(&method_row(
+        tr("Your Own Voice"),
+        tr("Your microphone with filters of its own, to switch between them like voices"),
+        "audio-input-microphone-symbolic",
+        "own",
+    ));
+    methods.append(&method_row(
         tr("Classic Voice"),
         tr("Retro computer voices in the manner of DECtalk and MacinTalk. Nothing to download"),
         "computer-symbolic",
@@ -453,6 +459,54 @@ pub fn present(state: &Rc<State>) {
             &column,
             Some(&create),
         ));
+    }
+
+    // ── Step 2c: the user's own voice ─────────────────────────────────────
+    {
+        let name = adw::EntryRow::builder().title(tr("Name")).build();
+        let (filters, filter_ids) = crate::filter_profiles_ui::chooser_row(state, None);
+        let picture_row = picture_row(state, &draft);
+        let create = create_button();
+        create.set_sensitive(false);
+        name.connect_changed({
+            let create = create.clone();
+            move |name| create.set_sensitive(!name.text().trim().is_empty())
+        });
+        create.connect_clicked({
+            let (state, draft, dialog) = (state.clone(), draft.clone(), dialog.clone());
+            let (name, filters) = (name.clone(), filters.clone());
+            move |_| {
+                let chosen = crate::filter_profiles_ui::chosen(&filters, &filter_ids);
+                let picture = draft.picture.borrow().clone();
+                let made = state
+                    .store
+                    .create(&name.text(), NewVoice::Microphone, 1.0, picture.as_deref())
+                    .and_then(|mut preset| {
+                        preset.filters = chosen;
+                        state.store.save(&preset)?;
+                        Ok(preset)
+                    });
+                match made {
+                    Ok(preset) => use_new(&state, &dialog, &preset.id),
+                    Err(err) => {
+                        log::error!("could not create the voice: {err:#}");
+                        state.toast(&tr("The voice could not be saved"));
+                    }
+                }
+            }
+        });
+        let list = boxed_list(&[
+            name.upcast_ref(),
+            filters.upcast_ref(),
+            picture_row.upcast_ref(),
+        ]);
+        let hint = gtk::Label::builder()
+            .label(tr("New filter profiles are made on the Processing page"))
+            .css_classes(["dimmed", "caption"])
+            .wrap(true)
+            .build();
+        let column = column(&[list.upcast_ref(), hint.upcast_ref()]);
+        nav.add(&page(&tr("Your Own Voice"), "own", &column, Some(&create)));
     }
 
     let rvc_page = rvc_page(state, &dialog, &draft);

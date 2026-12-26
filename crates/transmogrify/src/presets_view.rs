@@ -159,6 +159,8 @@ pub fn rebuild(state: &State) {
                 tr("{}, live").replace("{}", voice.engine.name())
             }
             PresetVoice::Classic(ref voice) => voice.engine.name().to_string(),
+            // Translators: a kind of voice: the user's own, with filters.
+            PresetVoice::Microphone => tr("Your voice"),
         };
         let is_active = active.is_preset(&preset.id);
         let voice = ActiveVoice::Preset(preset.id.clone());
@@ -473,9 +475,12 @@ fn edit(state: &Rc<State>, id: &str) {
         list.append(&row);
         row
     });
-    if !preset.is_live() {
+    if !preset.is_live() && preset.voice != PresetVoice::Microphone {
         list.append(&speed);
     }
+    let (filters, filter_ids) =
+        crate::filter_profiles_ui::chooser_row(state, preset.filters.as_deref());
+    list.append(&filters);
 
     let save = gtk::Button::builder()
         .label(tr("Save"))
@@ -538,6 +543,7 @@ fn edit(state: &Rc<State>, id: &str) {
                     },
                 };
             }
+            edited.filters = crate::filter_profiles_ui::chosen(&filters, &filter_ids);
             if let Err(err) = state.store.save(&edited) {
                 log::error!("could not save the voice: {err:#}");
                 state.toast(&tr("The voice could not be saved"));
@@ -546,7 +552,10 @@ fn edit(state: &Rc<State>, id: &str) {
             state.presets.replace(state.store.list());
             // Apply the change right away if this voice is in use.
             if state.active.borrow().is_preset(&edited.id) {
-                crate::window::reapply_voice(&state);
+                crate::filter_profiles_ui::follow_voice(&state);
+                if edited.voice != PresetVoice::Microphone {
+                    crate::window::reapply_voice(&state);
+                }
             }
             rebuild(&state);
             refresh(&state);
@@ -757,6 +766,7 @@ pub fn confirm_import(state: &Rc<State>, path: &std::path::Path) {
         // Translators: {} is the name of a service, such as ElevenLabs.
         PresetVoice::Cloud(ref voice) => tr("This voice speaks through {}, with your own key. What you say is sent there").replace("{}", voice.provider.name()),
         PresetVoice::Classic(_) => tr("This voice is made on your computer, with nothing to download"),
+        PresetVoice::Microphone => tr("This is your own voice, with filters of your choice"),
         PresetVoice::Utau { .. } => tr("This voice sings with a UTAU or DiffSinger voicebank. Check that its terms allow how you will use it"),
     };
     let dialog = adw::AlertDialog::builder()

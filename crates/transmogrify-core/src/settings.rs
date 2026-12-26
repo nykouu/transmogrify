@@ -37,6 +37,10 @@ pub struct Settings {
     /// Voices last used, newest first, as [`crate::presets::ActiveVoice::key`]
     /// has them.
     pub recent_voices: Vec<String>,
+    /// The filter profile of the voices that are not presets (no voice and
+    /// the default one), by their key; see [`crate::filter_profiles`].
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub voice_filters: std::collections::BTreeMap<String, String>,
     /// Ids of the actions the user was offered keys for.
     pub shortcuts: Vec<String>,
     /// OSC control and the VRChat profile.
@@ -71,6 +75,7 @@ impl Default for Settings {
             start_hidden: true,
             notifications: true,
             recent_voices: Vec::new(),
+            voice_filters: Default::default(),
             shortcuts: Vec::new(),
             osc: Default::default(),
             phrases: Vec::new(),

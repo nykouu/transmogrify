@@ -11,6 +11,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use transmogrify_core::audio::{AudioConfig, AudioEngine, LinkState, OutputSource};
 use transmogrify_core::chain::ChainConfig;
+use transmogrify_core::filter_profiles::{Profiles, STANDARD};
 use transmogrify_core::live::LiveVoice;
 use transmogrify_core::microphone;
 use transmogrify_core::models::{
@@ -71,6 +72,9 @@ pub struct State {
     pub shortcuts: Shortcuts,
     /// The microphone's filters and plugins.
     pub processing: RefCell<ChainConfig>,
+    /// The profile [`State::processing`] belongs to, and where it is saved.
+    pub filter_profile: RefCell<String>,
+    pub filter_profiles: Profiles,
     pub processing_view: ProcessingView,
     pub sounds: RefCell<Soundboard>,
     /// Sounds that are playing now.
@@ -113,6 +117,8 @@ pub struct State {
     hearing: Cell<bool>,
     latency: Cell<Option<Duration>>,
     pub widgets: Widgets,
+    /// The state itself, for code that only has a reference to it.
+    this: std::cell::OnceCell<std::rc::Weak<State>>,
 }
 
 /// The widgets that change with the state.
@@ -146,6 +152,50 @@ impl State {
     /// its key is not held.
     pub fn mic_open(&self) -> bool {
         !self.settings.borrow().push_to_talk || self.talking.get()
+    }
+
+    /// Whether the user's own voice goes out: no voice is active, or a
+    /// preset of the user's own voice.
+    pub fn rc(&self) -> Option<Rc<State>> {
+        self.this.get().and_then(std::rc::Weak::upgrade)
+    }
+
+    pub fn own_voice(&self) -> bool {
+        match &*self.active.borrow() {
+            ActiveVoice::None => true,
+            ActiveVoice::Default => false,
+            ActiveVoice::Preset(id) => self
+                .presets
+                .borrow()
+                .iter()
+                .any(|p| &p.id == id && p.voice == PresetVoice::Microphone),
+        }
+    }
+
+    /// The filter profile a voice uses: its own if it is still there.
+    pub fn profile_of(&self, voice: &ActiveVoice) -> String {
+        let id = match voice {
+            ActiveVoice::Preset(id) => self
+                .presets
+                .borrow()
+                .iter()
+                .find(|p| &p.id == id)
+                .and_then(|p| p.filters.clone()),
+            other => self
+                .settings
+                .borrow()
+                .voice_filters
+                .get(other.key())
+                .cloned(),
+        };
+        id.filter(|id| self.filter_profiles.exists(id))
+            .unwrap_or_else(|| STANDARD.to_string())
+    }
+
+    /// Saves the filters, to the profile they belong to.
+    pub fn save_filters(&self) {
+        self.filter_profiles
+            .save(&self.filter_profile.borrow(), &self.processing.borrow());
     }
 
     pub fn active_preset(&self) -> Option<Preset> {
@@ -525,6 +575,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
     let store = PresetStore::open_default();
     let settings = Settings::load();
     let start_hidden = settings.start_hidden;
+    let filter_profiles = Profiles::new();
     let state = Rc::new(State {
         engine: RefCell::new(None),
         pipeline: RefCell::new(None),
@@ -534,6 +585,8 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         start_pending: Cell::new(false),
         store,
         processing: RefCell::new(ChainConfig::load(settings.noise_suppression)),
+        filter_profile: RefCell::new(STANDARD.to_string()),
+        filter_profiles,
         processing_view,
         sounds: RefCell::new(Soundboard::load_default()),
         playing_sounds: RefCell::default(),
@@ -578,7 +631,9 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
             say_box,
             input_row,
         },
+        this: std::cell::OnceCell::new(),
     });
+    let _ = state.this.set(Rc::downgrade(&state));
 
     state.widgets.ring.set_draw_func({
         let state = Rc::downgrade(&state);
@@ -616,7 +671,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
     voice_action.connect_activate({
         let state = state.clone();
         move |_, _| {
-            if state.active.borrow().is_none() {
+            if state.own_voice() {
                 // Nothing to switch to yet.
                 state.widgets.stack.set_visible_child_name("presets");
                 return;
@@ -782,6 +837,14 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
     });
     window.add_action(&restart_action);
     presets_view::rebuild(&state);
+    // The filters of the voice in use.
+    let profile = state.profile_of(&state.active.borrow().clone());
+    if profile != STANDARD {
+        state
+            .processing
+            .replace(state.filter_profiles.load(&profile, None));
+        state.filter_profile.replace(profile);
+    }
     processing_view::connect(&state);
     sounds_view::connect(&state);
     start_osc(&state);
@@ -801,7 +864,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         move |_| {
             state.tray.replace(None);
             state.osc.replace(None);
-            state.processing.borrow().save();
+            state.save_filters();
             sounds_view::save(&state);
             state.pipeline.replace(None);
             state.engine.replace(None);
@@ -903,7 +966,7 @@ fn tray_state(state: &State) -> TrayState {
         muted: state.muted.get(),
         monitoring: state.widgets.monitor.is_active(),
         voice: state.source.get() == OutputSource::Voice,
-        can_switch: !state.active.borrow().is_none(),
+        can_switch: !state.own_voice(),
         voice_name: state.voice_name(),
         recent: {
             let active = state.active.borrow();
@@ -1024,7 +1087,7 @@ fn start_pipeline(state: &State, engine: &AudioEngine) {
     let banner = &state.widgets.banner;
     let root = models_dir();
     state.start_pending.set(false);
-    if state.active.borrow().is_none() {
+    if state.own_voice() {
         state.voice_status.set(VoiceStatus::Off);
         let missing = !missing_filter_packages(&root).is_empty();
         if missing {
@@ -1092,7 +1155,7 @@ fn start_pipeline(state: &State, engine: &AudioEngine) {
 
 /// Unloads speech recognition and the voice if no voice is wanted.
 fn stop_unneeded(state: &State) {
-    if !state.active.borrow().is_none() || state.previewing.get() {
+    if !state.own_voice() || state.previewing.get() {
         return;
     }
     stop_pipeline(state);
@@ -1113,7 +1176,7 @@ fn stop_pipeline(state: &State) {
 /// what that takes if no voice is in use; see [`end_preview`]. Returns false
 /// if it cannot be done.
 pub fn preview(state: &State, text: &str, selection: VoiceSelection) -> bool {
-    if state.pipeline.borrow().is_none() && state.active.borrow().is_none() {
+    if state.pipeline.borrow().is_none() && state.own_voice() {
         let io = state
             .engine
             .borrow()
@@ -1163,11 +1226,11 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
             match event {
                 PipelineEvent::Ready => {}
                 // Only a preview; the active voice is still none.
-                PipelineEvent::VoiceReady if state.active.borrow().is_none() => {}
+                PipelineEvent::VoiceReady if state.own_voice() => {}
                 PipelineEvent::VoiceReady => state.voice_status.set(VoiceStatus::Ready),
                 PipelineEvent::VoiceFailed(message) => {
                     log::warn!("voice unavailable: {message}");
-                    if !state.active.borrow().is_none() {
+                    if !state.own_voice() {
                         state.voice_status.set(VoiceStatus::Unavailable);
                     }
                     lost_voice = true;
@@ -1252,7 +1315,7 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
         if let (Some(pipeline), Some(engine)) = (pipeline, state.engine.borrow().as_ref()) {
             engine.retire_pipeline(pipeline);
         }
-        state.voice_status.set(if state.active.borrow().is_none() {
+        state.voice_status.set(if state.own_voice() {
             VoiceStatus::Off
         } else {
             VoiceStatus::Unavailable
@@ -1454,7 +1517,7 @@ pub fn say(state: &State, text: &str) {
     if text.is_empty() {
         return;
     }
-    if state.active.borrow().is_none() {
+    if state.own_voice() {
         state.toast(&tr("Choose a voice in Presets to speak text"));
         return;
     }
@@ -1506,8 +1569,9 @@ pub fn activate_voice(state: &State, voice: ActiveVoice) {
             settings.save();
         }
     }
-    let none = voice.is_none();
     state.active.replace(voice);
+    crate::filter_profiles_ui::follow_voice(state);
+    let none = state.own_voice();
     if none {
         set_source(state, OutputSource::Passthrough);
         stop_unneeded(state);
@@ -1548,7 +1612,7 @@ pub fn refresh(state: &State) {
     let voice_live = state.source.get() == OutputSource::Voice;
     let preset = state.active_preset();
     let voice_name = state.voice_name();
-    let off = state.active.borrow().is_none();
+    let off = state.own_voice();
 
     if voice_live {
         widgets.name.set_label(&voice_name);

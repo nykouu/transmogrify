@@ -120,6 +120,9 @@ pub enum PresetVoice {
     Cloud(crate::cloud::CloudVoice),
     /// A classic formant voice (SharpVox or Whackintalk), made on the spot.
     Classic(crate::classic::ClassicVoice),
+    /// The user's own voice through the microphone filters, as with no
+    /// voice at all: a preset of this kind is a way to switch filters.
+    Microphone,
 }
 
 /// Voicebanks are recorded on one note, so they gain nothing from more.
@@ -227,6 +230,10 @@ pub struct Preset {
     /// Background music of this voice. It is not exported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub music: Option<crate::sounds::Music>,
+    /// The filter profile this voice uses ([`crate::filter_profiles`]);
+    /// None is the standard one. It is not exported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<String>,
 }
 
 fn default_speed() -> f32 {
@@ -256,6 +263,7 @@ impl Preset {
             PresetVoice::Utau { .. } => VoiceModel::Utau.id(),
             PresetVoice::Cloud(_) => VoiceModel::Cloud.id(),
             PresetVoice::Classic(_) => VoiceModel::Classic.id(),
+            PresetVoice::Microphone => "microphone",
         }
     }
 
@@ -330,6 +338,8 @@ pub enum NewVoice<'a> {
     Cloud(crate::cloud::CloudVoice),
     /// A classic formant voice.
     Classic(crate::classic::ClassicVoice),
+    /// The user's own voice, with filters of its own.
+    Microphone,
     /// A UTAU voicebank: a folder or a `.zip` archive with one.
     Utau {
         bank: &'a Path,
@@ -464,6 +474,7 @@ impl PresetStore {
                 }
                 NewVoice::Cloud(voice) => PresetVoice::Cloud(voice),
                 NewVoice::Classic(voice) => PresetVoice::Classic(voice),
+                NewVoice::Microphone => PresetVoice::Microphone,
             };
             let icon = match icon {
                 Some(source) => Some(copy_icon(source, &folder)?),
@@ -478,6 +489,7 @@ impl PresetStore {
                 engine: CloneEngine::Automatic,
                 icon,
                 music: None,
+                filters: None,
             };
             self.save(&preset)?;
             Ok(preset)
@@ -536,6 +548,7 @@ impl PresetStore {
         archive.start_file(PRESET_FILE, options)?;
         let shared = Preset {
             music: None,
+            filters: None,
             ..preset.clone()
         };
         archive.write_all(toml::to_string_pretty(&shared)?.as_bytes())?;
@@ -655,6 +668,7 @@ impl PresetStore {
             PresetVoice::Rvc { .. } => bail!("this voice cannot read text"),
             PresetVoice::Cloud(ref voice) => params.cloud = Some(Arc::new(voice.clone())),
             PresetVoice::Classic(ref voice) => params.classic = Some(Arc::new(voice.clone())),
+            PresetVoice::Microphone => bail!("this voice is your own"),
             PresetVoice::Utau { pitch, expression } => {
                 params.voicebank = Some(Arc::new(crate::utau::UtauSettings {
                     folder: self.folder(&preset.id).join(VOICEBANK_DIR),
@@ -772,6 +786,7 @@ fn read_export(source: &Path) -> Result<Export> {
         0.0
     };
     preset.music = None;
+    preset.filters = None;
 
     let sample = match preset.voice {
         PresetVoice::Cloned => {
@@ -780,7 +795,7 @@ fn read_export(source: &Path) -> Result<Export> {
             wav::parse(&bytes).context("the voice sample is damaged")?;
             Some(bytes)
         }
-        PresetVoice::Builtin { .. } => None,
+        PresetVoice::Builtin { .. } | PresetVoice::Microphone => None,
         PresetVoice::Cloud(ref voice) => {
             if voice.voice.trim().is_empty() || voice.voice.len() > 200 {
                 bail!("the voice file names no online voice");

@@ -2,6 +2,7 @@ crates/transmogrify-core/src/filters.rs
 crates/transmogrify/src/add_filter.rs
 crates/transmogrify/src/autostart.rs
 crates/transmogrify/src/downloads.rs
+crates/transmogrify/src/filter_profiles_ui.rs
 crates/transmogrify/src/main.rs
 crates/transmogrify/src/new_voice.rs
 crates/transmogrify/src/online_voice.rs
