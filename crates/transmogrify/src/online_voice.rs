@@ -29,6 +29,7 @@ fn field_title(field: &Field) -> String {
         ACCESS_KEY => tr("Access Key ID"),
         SECRET_KEY => tr("Secret Access Key"),
         ENDPOINT => tr("Relay Address (Optional)"),
+        transmogrify_core::translate::EMAIL => tr("Email Address (Optional)"),
         other => other.to_string(),
     }
 }
@@ -61,7 +62,7 @@ struct Account {
 
 impl Account {
     /// Fills `list` with the rows `provider` needs.
-    fn show(&self, list: &gtk::ListBox, provider: Provider) {
+    fn show(&self, list: &gtk::ListBox, provider: impl secrets::Account) {
         list.remove_all();
         let rows: Vec<(Field, adw::EntryRow)> = provider
             .fields()
@@ -73,6 +74,9 @@ impl Account {
                     adw::EntryRow::new()
                 };
                 row.set_title(&field_title(field));
+                if field.key == ENDPOINT && provider.secret_id().starts_with("translate-") {
+                    row.set_title(&tr("Server Address (Optional)"));
+                }
                 list.append(&row);
                 (*field, row)
             })
@@ -112,7 +116,11 @@ impl Account {
 }
 
 /// Fills `account` with what is saved for `provider`, once it is read.
-fn load_saved(account: &Account, provider: Provider, then: impl FnOnce(bool) + 'static) {
+fn load_saved(
+    account: &Account,
+    provider: impl secrets::Account,
+    then: impl FnOnce(bool) + 'static,
+) {
     let account = account.clone();
     glib::spawn_future_local(async move {
         let saved = gio::spawn_blocking(move || secrets::load(provider)).await;
@@ -484,6 +492,16 @@ fn selection(voice: CloudVoice) -> VoiceSelection {
 /// A dialog that changes or removes the key of `provider`. `changed` runs
 /// after either.
 pub fn edit_key(state: &Rc<State>, provider: Provider, changed: impl Fn() + 'static) {
+    edit_account(state, provider, &notice(provider), changed);
+}
+
+/// Changes the key and settings of an online voice or translation service.
+pub fn edit_account(
+    state: &Rc<State>,
+    provider: impl secrets::Account,
+    notice: &str,
+    changed: impl Fn() + 'static,
+) {
     let dialog = adw::Dialog::builder()
         .title(provider.name())
         .content_width(420)
@@ -517,7 +535,7 @@ pub fn edit_key(state: &Rc<State>, provider: Provider, changed: impl Fn() + 'sta
         .build();
     let content = column(&[
         list.upcast_ref(),
-        label(&notice(provider)).upcast_ref(),
+        label(notice).upcast_ref(),
         get_key.upcast_ref(),
         forget.upcast_ref(),
     ]);

@@ -54,6 +54,8 @@ pub enum PipelineEvent {
     /// A phrase or preview could not be spoken (an online voice may be
     /// unreachable); the voice stays.
     SpeakFailed(String),
+    /// A phrase could not be translated, and was spoken as it was said.
+    TranslateFailed(String),
     /// The graphics card cannot speak; the processor does from now on.
     GraphicsFailed(String),
     /// The phrase in progress changed. Empty while words are still being
@@ -295,6 +297,7 @@ impl Pipeline {
             stop: self.stop.clone(),
             speaking: self.speaking.clone(),
             events: self.events_tx.clone(),
+            translator: crate::translate::Translator::new(),
         };
         let thread = std::thread::Builder::new()
             .name("transmogrify-speak".into())
@@ -720,6 +723,7 @@ struct Speaker {
     stop: Arc<AtomicBool>,
     speaking: Arc<AtomicBool>,
     events: mpsc::Sender<PipelineEvent>,
+    translator: crate::translate::Translator,
 }
 
 impl Speaker {
@@ -737,6 +741,8 @@ impl Speaker {
             match job {
                 Job::SetVoice(selection) => {
                     self.selection = selection;
+                    // Its keys may have changed.
+                    self.translator.forget_keys();
                     if self.selection.model != VoiceModel::Qwen {
                         // Give the graphics memory back; it loads quickly.
                         self.backends.retain(|key, _| key.0 != VoiceModel::Qwen);
@@ -770,6 +776,7 @@ impl Speaker {
                     }
                 }
                 Job::Preview { text, voice } => {
+                    let text = self.translated(&text, &voice);
                     let mut all = Vec::new();
                     let result = self.speak(&text, &voice, &mut |_, samples| {
                         all.extend_from_slice(samples);
@@ -801,6 +808,10 @@ impl Speaker {
     /// `fate` says that the phrase is over, and dropped if it was not.
     fn answer(&mut self, text: &str, melody: Option<Arc<Melody>>, typed: bool, fate: &Fate) {
         let mut selection = self.selection.clone();
+        let text = &self.translated(text, &selection);
+        if self.gone(fate) {
+            return;
+        }
         // A voice that follows how it was said needs all of it at once.
         let whole = selection.params.voicebank.is_some();
         selection.params.melody = melody.filter(|_| whole);
@@ -861,6 +872,29 @@ impl Speaker {
             std::thread::sleep(Duration::from_millis(2));
         }
         release(self, &mut held);
+    }
+
+    /// `text` in the voice's language, or as it is if that fails.
+    fn translated(&mut self, text: &str, selection: &VoiceSelection) -> String {
+        let Some(translation) = selection.params.translate.clone() else {
+            return text.to_string();
+        };
+        match self.translator.translate(text, &translation) {
+            Ok(done) if !done.is_empty() => {
+                log::info!("translated “{text}” as “{done}”");
+                done
+            }
+            Ok(_) => text.to_string(),
+            Err(err) => {
+                log::warn!("could not translate “{text}”: {err:#}");
+                // A key may have been fixed since.
+                self.translator.forget_keys();
+                let _ = self
+                    .events
+                    .send(PipelineEvent::TranslateFailed(format!("{err:#}")));
+                text.to_string()
+            }
+        }
     }
 
     /// Loads the selected voice and reports whether it is usable.

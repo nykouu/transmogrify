@@ -78,6 +78,8 @@ pub struct VoiceParams {
     pub cloud: Option<Arc<crate::cloud::CloudVoice>>,
     /// The classic voice, for [`VoiceModel::Classic`].
     pub classic: Option<Arc<crate::classic::ClassicVoice>>,
+    /// What is said is put into another language first.
+    pub translate: Option<Arc<crate::translate::Translation>>,
 }
 
 impl Default for VoiceParams {
@@ -93,6 +95,7 @@ impl Default for VoiceParams {
             melody: None,
             cloud: None,
             classic: None,
+            translate: None,
         }
     }
 }

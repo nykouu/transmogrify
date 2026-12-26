@@ -425,7 +425,15 @@ impl VoiceBackend for Qwen {
         let mut request = unsafe { Padded::filled(api.tts_default_params) };
         let p = &mut request.value;
         p.text = line.as_ptr();
-        p.lang = c"english".as_ptr();
+        let lang = CString::new(
+            params
+                .translate
+                .as_ref()
+                .and_then(|t| t.language())
+                .and_then(|l| l.qwen)
+                .unwrap_or("english"),
+        )?;
+        p.lang = lang.as_ptr();
         // The same voice from phrase to phrase.
         p.seed = 42;
         p.max_new_tokens = frame_limit(text);

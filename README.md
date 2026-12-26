@@ -214,6 +214,29 @@ voice to change or remove it.
 Speech recognition still runs on your computer, so the speech models are
 needed too.
 
+### Speaking another language
+
+A voice that speaks words (not RVC voices or your own voice) can translate
+what you say and type before speaking it: edit the voice and choose
+**Translate Into** and **Translated By**. Each phrase is sent to the service
+you choose, which adds a moment before the voice answers:
+
+- **DeepL**: an API key; free keys (ending in `:fx`) are recognised.
+- **Google Cloud**: an API key allowed to use the Cloud Translation API.
+- **Microsoft Azure**: the key of a Translator resource, and its region unless
+  it is global.
+- **LibreTranslate**: libretranslate.com with a key, or the address of a
+  server of your own, which may need none.
+- **MyMemory**: free with no key, a few thousand words a day; an email
+  address allows more.
+
+Keys are kept in the keyring like those of online voices. The voice has to
+speak the language: cloned voices do with Qwen3-TTS (Chinese, English,
+French, German, Italian, Japanese, Korean, Portuguese, Russian and Spanish),
+online voices when you pick one of the service that speaks it (ElevenLabs'
+voices speak any). Built-in, UTAU and classic voices speak English. If a
+phrase cannot be translated, it is spoken as you said it.
+
 ## Trying it
 
 1. Start the app. The Microphone meter should move when you talk.

@@ -1,4 +1,5 @@
 crates/transmogrify-core/src/filters.rs
+crates/transmogrify-core/src/translate.rs
 crates/transmogrify/src/add_filter.rs
 crates/transmogrify/src/autostart.rs
 crates/transmogrify/src/downloads.rs
@@ -13,5 +14,6 @@ crates/transmogrify/src/processing_view.rs
 crates/transmogrify/src/shortcuts.rs
 crates/transmogrify/src/sounds_view.rs
 crates/transmogrify/src/tour.rs
+crates/transmogrify/src/translate_ui.rs
 crates/transmogrify/src/tray.rs
 crates/transmogrify/src/window.rs

@@ -262,6 +262,94 @@ msgstr "Limita cuánto se sube una voz baja"
 msgid "Loudest Allowed"
 msgstr "Máximo permitido"
 
+#: crates/transmogrify-core/src/translate.rs
+msgid "Arabic"
+msgstr "Árabe"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Chinese (Simplified)"
+msgstr "Chino (simplificado)"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Czech"
+msgstr "Checo"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Dutch"
+msgstr "Neerlandés"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "English"
+msgstr "Inglés"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Finnish"
+msgstr "Finés"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "French"
+msgstr "Francés"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "German"
+msgstr "Alemán"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Greek"
+msgstr "Griego"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Hindi"
+msgstr ""
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Hungarian"
+msgstr "Húngaro"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Indonesian"
+msgstr "Indonesio"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Italian"
+msgstr "Italiano"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Japanese"
+msgstr "Japonés"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Korean"
+msgstr "Coreano"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Polish"
+msgstr "Polaco"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Portuguese (Brazil)"
+msgstr "Portugués (Brasil)"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Russian"
+msgstr "Ruso"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Spanish"
+msgstr "Español"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Swedish"
+msgstr "Sueco"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Turkish"
+msgstr "Turco"
+
+#: crates/transmogrify-core/src/translate.rs
+msgid "Ukrainian"
+msgstr "Ucraniano"
+
 #: crates/transmogrify/src/add_filter.rs
 msgid "Add a Filter"
 msgstr "Añadir un filtro"
@@ -817,11 +905,17 @@ msgid "Relay Address (Optional)"
 msgstr "Dirección del relé (opcional)"
 
 #: crates/transmogrify/src/online_voice.rs
+msgid "Email Address (Optional)"
+msgstr "Correo electrónico (opcional)"
+
+#: crates/transmogrify/src/online_voice.rs
 msgid "What you say and type is sent to the relay and to TikTok."
 msgstr "Lo que dices y escribes se envía al relé y a TikTok."
 
 #. Translators: {} is the name of a service, such as ElevenLabs.
+#. Translators: {} is the name of a service, such as DeepL.
 #: crates/transmogrify/src/online_voice.rs
+#: crates/transmogrify/src/translate_ui.rs
 msgid "What you say and type is sent to {}, which may charge for it."
 msgstr "Lo que dices y escribes se envía a {}, que puede cobrar por ello."
 
@@ -848,6 +942,10 @@ msgstr "Se muestran las voces de tu biblioteca de ElevenLabs."
 #: crates/transmogrify/src/online_voice.rs
 msgid "Uberduck’s API needs a paid plan."
 msgstr "La API de Uberduck necesita un plan de pago."
+
+#: crates/transmogrify/src/online_voice.rs
+msgid "Server Address (Optional)"
+msgstr "Dirección del servidor (opcional)"
 
 #: crates/transmogrify/src/online_voice.rs
 msgid "Service"
@@ -1254,11 +1352,14 @@ msgid "Semitones higher or lower"
 msgstr "Semitonos más agudo o más grave"
 
 #: crates/transmogrify/src/presets_view.rs
+#: crates/transmogrify/src/translate_ui.rs
 msgid "Account"
 msgstr "Cuenta"
 
 #. Translators: {} is the name of a service, such as ElevenLabs.
+#. Translators: {} is the name of a service, such as DeepL.
 #: crates/transmogrify/src/presets_view.rs
+#: crates/transmogrify/src/translate_ui.rs
 msgid "The key for {}"
 msgstr "La clave de {}"
 
@@ -1808,6 +1909,68 @@ msgstr "Siguiente"
 msgid "Done"
 msgstr "Hecho"
 
+#. Translators: {} is the name of a service, such as DeepL.
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Free keys end in “:fx” and translate 500,000 characters a month."
+msgstr "Las claves gratuitas terminan en «:fx» y traducen 500 000 caracteres al mes."
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Use an API key allowed to use the Cloud Translation API."
+msgstr "Usa una clave de API con permiso para la Cloud Translation API."
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Use the key of a Translator resource, and its region unless it is global."
+msgstr "Usa la clave de un recurso de Translator, y su región salvo que sea global."
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Leave the address empty for libretranslate.com, which needs a key, or give the address of your own server, which may need none."
+msgstr "Deja la dirección vacía para libretranslate.com, que necesita una clave, o pon la de tu propio servidor, que quizá no necesite ninguna."
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Free with no key, for a few thousand words a day; an email address allows more."
+msgstr "Gratis sin clave, para unos miles de palabras al día; con un correo electrónico, más."
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Qwen3-TTS cannot speak this language, so it will sound wrong"
+msgstr "Qwen3-TTS no habla este idioma, así que sonará mal"
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Only Qwen3-TTS speaks other languages; ZipVoice speaks English"
+msgstr "Solo Qwen3-TTS habla otros idiomas; ZipVoice habla inglés"
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Choose a voice of the service that speaks this language"
+msgstr "Elige una voz del servicio que hable este idioma"
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "This voice speaks English, so the translation will sound wrong"
+msgstr "Esta voz habla inglés, así que la traducción sonará mal"
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Off"
+msgstr "No"
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Translate Into"
+msgstr "Traducir a"
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Translated By"
+msgstr "Traducido por"
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "What you say is spoken in this language"
+msgstr "Lo que dices se pronuncia en este idioma"
+
+#: crates/transmogrify/src/translate_ui.rs
+msgid "What you say is spoken as you say it"
+msgstr "Lo que dices se pronuncia tal como lo dices"
+
+#. Translators: {} is the name of a service, such as DeepL.
+#: crates/transmogrify/src/translate_ui.rs
+msgid "Settings for {}, if any"
+msgstr "Ajustes de {}, si los hay"
+
 #: crates/transmogrify/src/tray.rs crates/transmogrify/src/window.rs
 msgid "Muted"
 msgstr "Silenciado"
@@ -1962,6 +2125,11 @@ msgstr "El modelo de esta voz no está instalado. Descárgalo desde el menú"
 #: crates/transmogrify/src/window.rs
 msgid "The voice could not speak: {}"
 msgstr "La voz no pudo hablar: {}"
+
+#. Translators: {} says what went wrong, in English.
+#: crates/transmogrify/src/window.rs
+msgid "Could not translate, so it was said as spoken: {}"
+msgstr "No se pudo traducir, así que se dijo tal cual: {}"
 
 #: crates/transmogrify/src/window.rs
 msgid "The graphics card could not speak, so the processor does it now"

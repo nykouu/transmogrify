@@ -230,7 +230,7 @@ fn endpoint(provider: Provider, credentials: &Credentials) -> String {
         .map_or_else(|| provider.default_endpoint(credentials), str::to_string)
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
@@ -239,7 +239,7 @@ fn agent() -> ureq::Agent {
 }
 
 /// What went wrong, as plainly as the service says it.
-fn failure(err: ureq::Error) -> anyhow::Error {
+pub(crate) fn failure(err: ureq::Error) -> anyhow::Error {
     match err {
         ureq::Error::Status(status, response) => {
             let mut body = String::new();
@@ -315,7 +315,7 @@ fn read_all(response: ureq::Response, limit: u64) -> Result<Vec<u8>> {
 const MAX_AUDIO: u64 = 64 * 1024 * 1024;
 const MAX_LIST: u64 = 32 * 1024 * 1024;
 
-fn json_of(response: ureq::Response) -> Result<Value> {
+pub(crate) fn json_of(response: ureq::Response) -> Result<Value> {
     serde_json::from_slice(&read_all(response, MAX_LIST)?).context("the answer is not JSON")
 }
 

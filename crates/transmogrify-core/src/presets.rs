@@ -234,6 +234,9 @@ pub struct Preset {
     /// None is the standard one. It is not exported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters: Option<String>,
+    /// Puts what is said into another language before speaking it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate: Option<crate::translate::Translation>,
 }
 
 fn default_speed() -> f32 {
@@ -490,6 +493,7 @@ impl PresetStore {
                 icon,
                 music: None,
                 filters: None,
+                translate: None,
             };
             self.save(&preset)?;
             Ok(preset)
@@ -659,6 +663,11 @@ impl PresetStore {
         if preset.has_pitch_setting() {
             params.pitch = preset.pitch.clamp(-MAX_PITCH, MAX_PITCH);
         }
+        params.translate = preset
+            .translate
+            .clone()
+            .filter(|t| t.language().is_some())
+            .map(Arc::new);
         match preset.voice {
             PresetVoice::Cloned => {
                 let clip = ReferenceClip::read(&self.folder(&preset.id).join(SAMPLE_FILE))?;

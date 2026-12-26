@@ -478,6 +478,12 @@ fn edit(state: &Rc<State>, id: &str) {
     if !preset.is_live() && preset.voice != PresetVoice::Microphone {
         list.append(&speed);
     }
+    // Voices that speak words can speak them in another language.
+    let translate = (!preset.is_live() && preset.voice != PresetVoice::Microphone).then(|| {
+        let rows = crate::translate_ui::TranslateRows::new(state, &preset);
+        rows.append_to(&list);
+        rows
+    });
     let (filters, filter_ids) =
         crate::filter_profiles_ui::chooser_row(state, preset.filters.as_deref());
     list.append(&filters);
@@ -544,6 +550,9 @@ fn edit(state: &Rc<State>, id: &str) {
                 };
             }
             edited.filters = crate::filter_profiles_ui::chosen(&filters, &filter_ids);
+            if let Some(rows) = &translate {
+                edited.translate = rows.read();
+            }
             if let Err(err) = state.store.save(&edited) {
                 log::error!("could not save the voice: {err:#}");
                 state.toast(&tr("The voice could not be saved"));

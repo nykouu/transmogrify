@@ -19,6 +19,7 @@ mod processing_view;
 mod shortcuts;
 mod sounds_view;
 mod tour;
+mod translate_ui;
 mod tray;
 mod window;
 

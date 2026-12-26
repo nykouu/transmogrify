@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::f64::consts::TAU;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -116,6 +116,8 @@ pub struct State {
     /// The user is in the middle of a phrase.
     hearing: Cell<bool>,
     latency: Cell<Option<Duration>>,
+    /// When a failed translation was last shown.
+    translate_warned: Cell<Option<Instant>>,
     pub widgets: Widgets,
     /// The state itself, for code that only has a reference to it.
     this: std::cell::OnceCell<std::rc::Weak<State>>,
@@ -612,6 +614,7 @@ pub fn build(app: &adw::Application) -> (adw::ApplicationWindow, bool) {
         partial: RefCell::default(),
         hearing: Cell::new(false),
         latency: Cell::new(None),
+        translate_warned: Cell::new(None),
         widgets: Widgets {
             window: window.clone(),
             toasts,
@@ -1253,6 +1256,18 @@ fn handle_pipeline_events(state: &State, app: Option<&adw::Application>) -> bool
                         &tr("The voice could not speak: {}")
                             .replace("{}", &glib::markup_escape_text(&message)),
                     );
+                }
+                PipelineEvent::TranslateFailed(message) => {
+                    // Once in a while is enough: every phrase fails alike.
+                    let now = Instant::now();
+                    let last = state.translate_warned.replace(Some(now));
+                    if last.is_none_or(|last| now - last > Duration::from_secs(30)) {
+                        // Translators: {} says what went wrong, in English.
+                        state.toast(
+                            &tr("Could not translate, so it was said as spoken: {}")
+                                .replace("{}", &glib::markup_escape_text(&message)),
+                        );
+                    }
                 }
                 PipelineEvent::GraphicsFailed(message) => {
                     log::warn!("the graphics card cannot speak: {message}");

@@ -28,6 +28,7 @@ pub mod settings;
 pub mod sounds;
 pub mod spoken;
 pub mod stt;
+pub mod translate;
 pub mod tts;
 pub mod utau;
 pub mod wav;
