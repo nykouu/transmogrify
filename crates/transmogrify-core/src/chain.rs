@@ -284,6 +284,9 @@ impl ChainConfig {
 pub enum StageStatus {
     Loading,
     Ready,
+    /// Working, but the computer cannot keep up with it right now; sound
+    /// passes it unchanged meanwhile.
+    Slow,
     /// Not working; sound passes it unchanged.
     Failed(String),
 }
@@ -331,6 +334,10 @@ trait Processor: Send {
     fn control(&self) -> Option<Control> {
         None
     }
+    /// Whether it cannot keep up right now.
+    fn slow(&self) -> bool {
+        false
+    }
 }
 
 struct Simple(Box<dyn Filter>);
@@ -372,27 +379,214 @@ impl Processor for Cleaner {
 
 /// Keeps one person's voice and removes everyone else's (VoxLock).
 ///
-/// The model works at 16 kHz, which alone would sound like a telephone. The
-/// higher sounds are taken from the original, turned down whenever the model
-/// turns the lower ones down.
+/// The model works at 16 kHz in chunks, and at times stops for a while (it
+/// learns the voice from the first seconds of speech when given no sample).
+/// So it runs on a thread of its own, and what comes out is the microphone
+/// delayed by [`VoiceLock::DELAY`]: the isolated voice where it is ready in
+/// time, the microphone as it is where not, with a short fade between them.
+/// Nothing is ever missing, so nothing crackles.
 struct VoiceLock {
-    model: OnlineSpeechDenoiser,
     sample: Option<PathBuf>,
-    down: LinearResampler,
-    up_before: LinearResampler,
-    up_after: LinearResampler,
-    /// 16 kHz audio waiting for a full chunk.
-    waiting: Vec<f32>,
-    original: Vec<f32>,
-    before: Vec<f32>,
-    after: Vec<f32>,
-    gain: f32,
+    to_worker: Option<mpsc::Sender<Vec<f32>>>,
+    from_worker: mpsc::Receiver<Vec<f32>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    /// The microphone, from `taken` on.
+    original: std::collections::VecDeque<f32>,
+    /// Isolated voice, from `isolated_at` on.
+    isolated: std::collections::VecDeque<f32>,
+    isolated_at: u64,
+    /// Samples given out, the first [`VoiceLock::DELAY`] of them silence.
+    given: u64,
+    /// How much of the isolated voice is heard (it fades in and out).
+    wet: f32,
+    /// Whether it was told that the model fell behind.
+    late: bool,
+    /// How much of the recent sound had no isolated voice in time.
+    missing: f32,
+    behind: bool,
+    reduction: Arc<std::sync::atomic::AtomicU32>,
 }
 
-impl VoiceLock {
+/// Makes 48 kHz audio of 16 kHz audio, with a filter steep enough that
+/// nothing above 8 kHz is made up (linear resampling leaves a hiss of
+/// mirrored sound there).
+struct Upsampler {
+    taps: Vec<f32>,
+    history: std::collections::VecDeque<f32>,
+}
+
+impl Upsampler {
+    const FACTOR: usize = 3;
+    /// Odd, so the delay is a whole number of samples: [`Self::DELAY`].
+    const TAPS: usize = 97;
+    const DELAY: usize = (Self::TAPS - 1) / 2;
+
+    fn new() -> Self {
+        let cutoff = 7300.0 / SAMPLE_RATE as f64;
+        let middle = (Self::TAPS - 1) as f64 / 2.0;
+        let taps = (0..Self::TAPS)
+            .map(|i| {
+                let t = i as f64 - middle;
+                let sinc = if t == 0.0 {
+                    2.0 * cutoff
+                } else {
+                    (std::f64::consts::TAU * cutoff * t).sin() / (std::f64::consts::PI * t)
+                };
+                // Blackman window.
+                let x = std::f64::consts::TAU * i as f64 / (Self::TAPS - 1) as f64;
+                let window = 0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos();
+                (sinc * window * Self::FACTOR as f64) as f32
+            })
+            .collect();
+        let per_phase = Self::TAPS.div_ceil(Self::FACTOR);
+        Self {
+            taps,
+            history: std::iter::repeat_n(0.0, per_phase).collect(),
+        }
+    }
+
+    fn run(&mut self, samples: &[f32]) -> Vec<f32> {
+        let per_phase = self.history.len();
+        let mut out = Vec::with_capacity(samples.len() * Self::FACTOR);
+        for &sample in samples {
+            self.history.pop_back();
+            self.history.push_front(sample);
+            for phase in 0..Self::FACTOR {
+                let mut sum = 0.0;
+                for k in 0..per_phase {
+                    if let Some(tap) = self.taps.get(k * Self::FACTOR + phase) {
+                        sum += tap * self.history[k];
+                    }
+                }
+                out.push(sum);
+            }
+        }
+        out
+    }
+}
+
+/// The part of [`VoiceLock`] that runs the model.
+struct Isolator {
+    model: OnlineSpeechDenoiser,
+    down: LinearResampler,
+    up: Upsampler,
+    /// 16 kHz audio waiting for a full chunk.
+    waiting: Vec<f32>,
+    /// The microphone and the model's voice, not yet joined.
+    original: Vec<f32>,
+    after: Vec<f32>,
+    /// Splits both at the top of the model's range: below, the model's
+    /// voice; above, the microphone's, turned down as much as the model
+    /// turns down the sounds below.
+    split_low: [filters::Biquad; 2],
+    split_high: [filters::Biquad; 2],
+    split_ref: [filters::Biquad; 2],
+    gain: f32,
+    /// Samples still to drop at the start, made of the zeros above.
+    early: usize,
+}
+
+impl Isolator {
     const RATE: i32 = 16_000;
     /// The model needs chunks of at least 40 ms to keep up.
     const CHUNK: usize = 960;
+    /// Where the model's voice ends and the microphone's begins.
+    const SPLIT: f32 = 6500.0;
+
+    fn new(model: OnlineSpeechDenoiser) -> Result<Self> {
+        let resampler =
+            |from, to| LinearResampler::create(from, to).ok_or_else(|| anyhow!("no resampler"));
+        let full = SAMPLE_RATE as i32;
+        // Two Butterworth halves make a Linkwitz-Riley split, whose two
+        // sides add up to the whole again.
+        let pair = |high: bool| {
+            let mut pair = [filters::Biquad::default(); 2];
+            for half in &mut pair {
+                if high {
+                    half.high_pass(Self::SPLIT, std::f32::consts::FRAC_1_SQRT_2);
+                } else {
+                    half.low_pass(Self::SPLIT, std::f32::consts::FRAC_1_SQRT_2);
+                }
+            }
+            pair
+        };
+        Ok(Self {
+            model,
+            down: resampler(full, Self::RATE)?,
+            up: Upsampler::new(),
+            waiting: Vec::new(),
+            // The microphone waits for the upsampler's delay.
+            original: vec![0.0; Upsampler::DELAY],
+            after: Vec::new(),
+            split_low: pair(false),
+            split_high: pair(true),
+            split_ref: pair(false),
+            gain: 1.0,
+            early: Upsampler::DELAY,
+        })
+    }
+
+    /// Takes microphone audio; returns as much isolated voice as is ready,
+    /// in step with what was taken.
+    fn run(&mut self, samples: &[f32], reduction: &std::sync::atomic::AtomicU32) -> Vec<f32> {
+        self.original.extend_from_slice(samples);
+        // The resamplers return garbage for empty chunks.
+        let low = self.down.resample(samples, false);
+        self.waiting.extend(low);
+        while self.waiting.len() >= Self::CHUNK {
+            let chunk: Vec<f32> = self.waiting.drain(..Self::CHUNK).collect();
+            let clean = self.model.run(&chunk, Self::RATE).samples;
+            if !clean.is_empty() {
+                self.after.extend(self.up.run(&clean));
+            }
+        }
+
+        const FRAME: usize = SAMPLE_RATE as usize / 100;
+        let ready = self.after.len().min(self.original.len()) / FRAME * FRAME;
+        let mut out = Vec::with_capacity(ready);
+        let run = |pair: &mut [filters::Biquad; 2], x: f32| {
+            let first = pair[0].run(x);
+            pair[1].run(first)
+        };
+        for at in (0..ready).step_by(FRAME) {
+            let mut low = [0f32; FRAME];
+            let mut high = [0f32; FRAME];
+            let (mut kept, mut was) = (0f32, 0f32);
+            for i in 0..FRAME {
+                low[i] = run(&mut self.split_low, self.after[at + i]);
+                high[i] = run(&mut self.split_high, self.original[at + i]);
+                let before = run(&mut self.split_ref, self.original[at + i]);
+                kept += low[i] * low[i];
+                was += before * before;
+            }
+            let target = (kept / (was + 1e-9)).sqrt().min(1.0);
+            let step = (target - self.gain) / FRAME as f32;
+            for i in 0..FRAME {
+                self.gain += step;
+                out.push(low[i] + high[i] * self.gain);
+            }
+        }
+        self.after.drain(..ready);
+        self.original.drain(..ready);
+        reduction.store(
+            (-to_db(self.gain)).to_bits(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        // What came before the microphone's first sample.
+        let early = self.early.min(out.len());
+        self.early -= early;
+        out.drain(..early);
+        out
+    }
+}
+
+impl VoiceLock {
+    /// How far behind the microphone the output runs: one chunk of the
+    /// model (60 ms), the time it takes, and room for the audio arriving
+    /// unevenly.
+    const DELAY: u64 = SAMPLE_RATE as u64 * 150 / 1000;
+    /// Samples to fade between the isolated voice and the microphone.
+    const FADE: f32 = SAMPLE_RATE as f32 * 0.02;
 
     fn load(models_root: &Path, sample: Option<PathBuf>) -> Result<Self> {
         let model_path = |name: &str| {
@@ -410,70 +604,118 @@ impl VoiceLock {
             .as_ref()
             .filter(|path| path.is_file())
             .map(|path| path.to_string_lossy().into_owned());
-        config.model.num_threads = 2;
+        // More threads where there are cores to spare: it has to keep up.
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        config.model.num_threads = (cores / 4).clamp(2, 4) as i32;
         let model = OnlineSpeechDenoiser::create(&config)
             .ok_or_else(|| anyhow!("its model could not be loaded"))?;
-        let resampler =
-            |from, to| LinearResampler::create(from, to).ok_or_else(|| anyhow!("no resampler"));
-        let full = SAMPLE_RATE as i32;
+        let mut isolator = Isolator::new(model)?;
+
+        let (to_worker, worker_rx) = mpsc::channel::<Vec<f32>>();
+        let (worker_tx, from_worker) = mpsc::channel();
+        let reduction = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let shown = reduction.clone();
+        let worker = std::thread::Builder::new()
+            .name("voice-lock".into())
+            .spawn(move || {
+                while let Ok(mut samples) = worker_rx.recv() {
+                    // Take everything that is waiting at once.
+                    while let Ok(more) = worker_rx.try_recv() {
+                        samples.extend(more);
+                    }
+                    let done = isolator.run(&samples, &shown);
+                    if !done.is_empty() && worker_tx.send(done).is_err() {
+                        break;
+                    }
+                }
+            })
+            .context("cannot start Voice Lock")?;
         Ok(Self {
-            model,
             sample,
-            down: resampler(full, Self::RATE)?,
-            up_before: resampler(Self::RATE, full)?,
-            up_after: resampler(Self::RATE, full)?,
-            waiting: Vec::new(),
-            original: Vec::new(),
-            before: Vec::new(),
-            after: Vec::new(),
-            gain: 1.0,
+            to_worker: Some(to_worker),
+            from_worker,
+            worker: Some(worker),
+            original: std::collections::VecDeque::new(),
+            isolated: std::collections::VecDeque::new(),
+            isolated_at: 0,
+            given: 0,
+            wet: 0.0,
+            late: false,
+            missing: 0.0,
+            behind: false,
+            reduction,
         })
+    }
+}
+
+impl Drop for VoiceLock {
+    fn drop(&mut self) {
+        // The worker ends when nothing more can come.
+        self.to_worker.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
 impl Processor for VoiceLock {
     fn process(&mut self, samples: Vec<f32>) -> Result<Vec<f32>> {
-        // The resamplers return garbage for empty chunks.
         if samples.is_empty() {
             return Ok(samples);
         }
-        self.original.extend_from_slice(&samples);
-        let low = self.down.resample(&samples, false);
-        if !low.is_empty() {
-            self.before.extend(self.up_before.resample(&low, false));
-            self.waiting.extend(low);
+        let count = samples.len();
+        self.original.extend(samples.iter().copied());
+        if let Some(worker) = &self.to_worker {
+            let _ = worker.send(samples);
         }
-        while self.waiting.len() >= Self::CHUNK {
-            let chunk: Vec<f32> = self.waiting.drain(..Self::CHUNK).collect();
-            let clean = self.model.run(&chunk, Self::RATE).samples;
-            if !clean.is_empty() {
-                self.after.extend(self.up_after.resample(&clean, false));
-            }
+        while let Ok(done) = self.from_worker.try_recv() {
+            self.isolated.extend(done);
         }
 
-        const FRAME: usize = SAMPLE_RATE as usize / 100;
-        let ready = self
-            .after
-            .len()
-            .min(self.before.len())
-            .min(self.original.len())
-            / FRAME
-            * FRAME;
-        let mut out = Vec::with_capacity(ready);
-        for at in (0..ready).step_by(FRAME) {
-            let power = |s: &[f32]| s[at..at + FRAME].iter().map(|v| v * v).sum::<f32>();
-            let target = (power(&self.after) / (power(&self.before) + 1e-9))
-                .sqrt()
-                .min(1.0);
-            let step = (target - self.gain) / FRAME as f32;
-            for i in at..at + FRAME {
-                self.gain += step;
-                let high = self.original[i] - self.before[i];
-                out.push(self.after[i] + high * self.gain);
+        let mut out = Vec::with_capacity(count);
+        let mut missed = false;
+        let mut missing = 0usize;
+        for _ in 0..count {
+            // At first there is nothing to give yet but silence.
+            let Some(position) = self.given.checked_sub(Self::DELAY) else {
+                out.push(0.0);
+                self.given += 1;
+                continue;
+            };
+            let dry = self.original.pop_front().unwrap_or(0.0);
+            // Isolated voice that came too late is of no use.
+            while self.isolated_at < position && self.isolated.pop_front().is_some() {
+                self.isolated_at += 1;
             }
+            let ready = if self.isolated_at == position {
+                self.isolated.pop_front()
+            } else {
+                None
+            };
+            if ready.is_some() {
+                self.isolated_at += 1;
+            }
+            missed = ready.is_none();
+            missing += usize::from(missed);
+            let target = if missed { 0.0 } else { 1.0 };
+            self.wet += (target - self.wet).clamp(-1.0 / Self::FADE, 1.0 / Self::FADE);
+            out.push(ready.unwrap_or(dry) * self.wet + dry * (1.0 - self.wet));
+            self.given += 1;
         }
-        for buffer in [&mut self.after, &mut self.before, &mut self.original] {
-            buffer.drain(..ready);
+        // Over about the last second, once it has started.
+        if self.isolated_at > 0 {
+            let share = missing as f32 / count as f32;
+            let weight = (count as f32 / SAMPLE_RATE as f32).min(1.0);
+            self.missing += (share - self.missing) * weight;
+            self.behind = if self.behind {
+                self.missing > 0.2
+            } else {
+                self.missing > 0.5
+            };
+        }
+        if missed && self.isolated_at > 0 && !self.late {
+            self.late = true;
+            log::warn!("Voice Lock fell behind; the microphone goes out as it is while it does");
         }
         Ok(out)
     }
@@ -481,7 +723,11 @@ impl Processor for VoiceLock {
         config.sample == self.sample
     }
     fn reduction(&self) -> f32 {
-        -to_db(self.gain)
+        let reduction = f32::from_bits(self.reduction.load(std::sync::atomic::Ordering::Relaxed));
+        reduction * self.wet
+    }
+    fn slow(&self) -> bool {
+        self.behind
     }
 }
 
@@ -509,6 +755,8 @@ struct Stage {
     body: Body,
     /// Tells results of an earlier load from the current one.
     attempt: u64,
+    /// Whether it was last reported as unable to keep up.
+    slow: bool,
 }
 
 type Loaded = (u32, u64, Result<Box<dyn Processor>>);
@@ -596,6 +844,7 @@ impl Chain {
                         config,
                         body: Body::Failed,
                         attempt: 0,
+                        slow: false,
                     });
                     true
                 }
@@ -655,6 +904,7 @@ impl Chain {
                     // Settings may have changed while it was loading.
                     processor.update(&stage.config);
                     stage.body = Body::Ready(processor);
+                    stage.slow = false;
                     StageStatus::Ready
                 }
                 Err(err) => {
@@ -698,6 +948,18 @@ impl Chain {
                 }
                 if let Body::Ready(processor) = &stage.body {
                     reduction = processor.reduction();
+                    let slow = processor.slow();
+                    if slow != stage.slow {
+                        stage.slow = slow;
+                        let status = if slow {
+                            StageStatus::Slow
+                        } else {
+                            StageStatus::Ready
+                        };
+                        let _ = self
+                            .events
+                            .send(ChainEvent::Status(stage.config.id, status));
+                    }
                 }
             }
             if let Ok(mut levels) = self.levels.lock() {
@@ -751,6 +1013,36 @@ fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_upsampler_keeps_voice_and_makes_up_nothing_above() {
+        let tone = |hz: f32, rate: f32, n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| (std::f32::consts::TAU * hz * i as f32 / rate).sin())
+                .collect()
+        };
+        let level = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        // 1 kHz comes out as 1 kHz, as loud and on time.
+        let mut up = Upsampler::new();
+        let out = up.run(&tone(1000.0, 16000.0, 1600));
+        let expected = tone(1000.0, 48000.0, 4800);
+        let late = Upsampler::DELAY;
+        let error: Vec<f32> = (1000..4000).map(|i| out[i] - expected[i - late]).collect();
+        assert!(level(&error) < 0.01, "{}", level(&error));
+        // 6 kHz makes no mirror at 10 kHz, where linear resampling would.
+        let mut up = Upsampler::new();
+        let out = up.run(&tone(6000.0, 16000.0, 1600));
+        let mirror: f32 = {
+            let (mut re, mut im) = (0f32, 0f32);
+            for (i, v) in out[600..4200].iter().enumerate() {
+                let phase = std::f32::consts::TAU * 10000.0 * i as f32 / 48000.0;
+                re += v * phase.cos();
+                im += v * phase.sin();
+            }
+            (re * re + im * im).sqrt() * 2.0 / 3600.0
+        };
+        assert!(mirror < 0.01, "{mirror}");
+    }
 
     fn chain(config: ChainConfig) -> (Chain, mpsc::Receiver<ChainEvent>, Levels) {
         let (events, received) = mpsc::channel();

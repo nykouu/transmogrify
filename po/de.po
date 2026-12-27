@@ -1706,6 +1706,10 @@ msgstr "Weitere Einstellungen"
 msgid "Starting…"
 msgstr "Wird gestartet…"
 
+#: crates/transmogrify/src/processing_view.rs
+msgid "Your computer cannot keep up with it right now, so your voice goes out without it"
+msgstr "Dein Computer kommt gerade nicht hinterher, daher geht deine Stimme ohne diesen Filter hinaus"
+
 #. Translators: {} is what went wrong.
 #: crates/transmogrify/src/processing_view.rs
 msgid "Not working: {}"

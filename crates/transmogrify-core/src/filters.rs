@@ -408,7 +408,7 @@ fn smoothing(ms: f32) -> f32 {
 
 /// A second-order filter (after the Audio EQ Cookbook).
 #[derive(Clone, Copy, Default)]
-struct Biquad {
+pub(crate) struct Biquad {
     b: [f32; 3],
     a: [f32; 2],
     z: [f32; 2],
@@ -421,7 +421,7 @@ impl Biquad {
         self.a = [a[1] / a[0], a[2] / a[0]];
     }
 
-    fn high_pass(&mut self, frequency: f32, q: f32) {
+    pub(crate) fn high_pass(&mut self, frequency: f32, q: f32) {
         let (sin, cos) = (TAU * frequency / RATE).sin_cos();
         let alpha = sin / (2.0 * q);
         self.retune(
@@ -430,7 +430,7 @@ impl Biquad {
         );
     }
 
-    fn low_pass(&mut self, frequency: f32, q: f32) {
+    pub(crate) fn low_pass(&mut self, frequency: f32, q: f32) {
         let (sin, cos) = (TAU * frequency / RATE).sin_cos();
         let alpha = sin / (2.0 * q);
         self.retune(
@@ -471,7 +471,7 @@ impl Biquad {
         );
     }
 
-    fn run(&mut self, x: f32) -> f32 {
+    pub(crate) fn run(&mut self, x: f32) -> f32 {
         let y = self.b[0] * x + self.z[0];
         self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
         self.z[1] = self.b[2] * x - self.a[1] * y;

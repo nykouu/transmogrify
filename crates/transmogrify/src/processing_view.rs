@@ -1142,6 +1142,9 @@ fn show_status(state: &State, id: u32) {
             .is_some_and(|stage| stage.kind == FilterKind::Plugin);
     let subtitle = match status {
         Some(StageStatus::Loading) if on => tr("Starting…"),
+        Some(StageStatus::Slow) if on => {
+            tr("Your computer cannot keep up with it right now, so your voice goes out without it")
+        }
         // Translators: {} is what went wrong.
         Some(StageStatus::Failed(message)) if on => tr("Not working: {}").replace("{}", &message),
         _ => row.summary.clone(),
