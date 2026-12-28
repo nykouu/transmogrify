@@ -56,9 +56,9 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.6.0" date="2026-12-19">
+    <release version="0.6.0" date="2026-12-28">
       <description>
-        <p>Words to listen for, so speech recognition gets names and game terms right; DiffSinger voicebanks whose vocoder is installed separately; 31,000 more words pronounced, from Wiktionary; TI LPC voices that change your voice live; quicker switching between RVC voices and between live and other voices; RVC automatic pitch, index strength, consonant protection and volume following; pitch for cloned, built-in and online voices; better hearing of quiet and short speech</p>
+        <p>Voices that translate what you say into 22 languages, through DeepL, Google Cloud, Microsoft Azure, LibreTranslate or MyMemory; filter profiles for each voice, and presets of your own voice to switch between them; filters reordered by dragging; Voice Lock without crackling; German, Spanish, French and Brazilian Portuguese translations; the Voice screen's level meter shows the processed microphone; a sentence left halfway is waited for a little longer; words to listen for, so speech recognition gets names and game terms right; DiffSinger voicebanks whose vocoder is installed separately; 31,000 more words pronounced, from Wiktionary; TI LPC voices that change your voice live; quicker switching between RVC voices and between live and other voices; RVC automatic pitch, index strength, consonant protection and volume following; pitch for cloned, built-in and online voices; better hearing of quiet and short speech</p>
       </description>
     </release>
     <release version="0.5.0" date="2026-12-18">
