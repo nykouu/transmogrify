@@ -11,9 +11,12 @@
 # for a tag; run it by hand from the Actions tab, or push a change to
 # packaging/ or the build, to try a change without releasing. GTK 4.14,
 # libadwaita 1.5 and PipeWire 1.0 are the floor.
-# The systems' images come from their own registries (Debian's and Ubuntu's
-# official ones from Amazon's mirror), not Docker Hub, which refuses GitHub's
-# runners at times.
+# The jobs run their systems with packaging/ci/in-image.sh, which pulls each
+# image from the first of its registries that answers: the system's own, then
+# Amazon's and Google's mirrors, then Docker Hub, each of which has refused
+# GitHub's runners at times (Docker Hub on 2026-12-16, Amazon's mirror with
+# "Data limit exceeded" on 2026-12-28). The Flatpak job alone still uses a
+# container: it needs privileges and volumes the script does not give.
 name: Packages
 on:
   workflow_call:
@@ -70,9 +73,7 @@ jobs:
         include: ${{ fromJSON(needs.meta.outputs.flatpak) }}
     name: qwen (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    container: public.ecr.aws/docker/library/ubuntu:24.04
     steps:
-      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
       - uses: actions/checkout@v7
       - name: Look for an earlier build
         id: cache
@@ -83,9 +84,12 @@ jobs:
       - name: Build it
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          apt-get install -y --no-install-recommends build-essential cmake python3 libvulkan-dev
-          packaging/ci/vulkan-tools.sh
-          scripts/build-qwen.sh --package prebuilt
+          packaging/ci/in-image.sh ubuntu:24.04 '
+            apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+            apt-get install -y --no-install-recommends build-essential cmake python3 libvulkan-dev
+            packaging/ci/vulkan-tools.sh
+            scripts/build-qwen.sh --package prebuilt
+          '
       - name: Keep it
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -98,35 +102,36 @@ jobs:
   arch:
     needs: qwen
     runs-on: ubuntu-latest
-    container: ghcr.io/archlinux/archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed git
       - uses: actions/checkout@v7
-      - name: Install build dependencies
-        run: packaging/arch/build.sh deps
       - uses: actions/download-artifact@v8
         with: { name: qwen-x86_64, path: prebuilt }
       - name: Build the Arch package
-        run: packaging/arch/build.sh out
+        run: |
+          packaging/ci/in-image.sh archlinux '
+            pacman -Syu --noconfirm --needed git
+            packaging/arch/build.sh deps
+            packaging/arch/build.sh out
+          '
       - uses: actions/upload-artifact@v7
         with: { name: arch, path: out/* }
 
   deb:
     needs: qwen
     runs-on: ubuntu-latest
-    # The oldest system it is for, so that it runs on the newer ones too.
-    container: public.ecr.aws/docker/library/ubuntu:24.04
     steps:
-      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
       - uses: actions/checkout@v7
-      - name: Install build dependencies
-        run: packaging/deb/build.sh deps
       - uses: actions/download-artifact@v8
         with: { name: qwen-x86_64, path: prebuilt }
+      # The oldest system it is for, so that it runs on the newer ones too.
       - name: Build the .deb
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          packaging/deb/build.sh out
+          packaging/ci/in-image.sh ubuntu:24.04 '
+            apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+            packaging/deb/build.sh deps
+            git config --global --add safe.directory "$GITHUB_WORKSPACE"
+            packaging/deb/build.sh out
+          '
       - uses: actions/upload-artifact@v7
         with: { name: deb, path: out/* }
 
@@ -136,30 +141,32 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: fedora, image: 'registry.fedoraproject.org/fedora:43' }
-          - { name: opensuse, image: 'registry.opensuse.org/opensuse/tumbleweed:latest' }
+          - { name: fedora, system: 'fedora:43' }
+          - { name: opensuse, system: 'opensuse-tumbleweed' }
+    name: rpm (${{ matrix.system }})
     runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
     steps:
-      # openSUSE's download server often times out; it recovers in minutes.
-      - run: |
-          for try in 1 2 3 4 5 6; do
-            if command -v dnf; then
-              dnf install -y git xz curl && exit 0
-            else
-              zypper --non-interactive refresh && zypper --non-interactive install git tar gzip xz curl && exit 0
-            fi
-            echo "try $try failed; waiting"
-            sleep 90
-          done
-          exit 1
       - uses: actions/checkout@v7
-      - name: Install build dependencies
-        run: packaging/rpm/build.sh deps
       - uses: actions/download-artifact@v8
         with: { name: qwen-x86_64, path: prebuilt }
       - name: Build the .rpm
-        run: packaging/rpm/build.sh out
+        run: |
+          packaging/ci/in-image.sh ${{ matrix.system }} '
+            # openSUSE download server often times out; it recovers in minutes.
+            ready=
+            for try in 1 2 3 4 5 6; do
+              if command -v dnf; then
+                dnf install -y git xz curl && ready=1 && break
+              else
+                zypper --non-interactive refresh && zypper --non-interactive install git tar gzip xz curl && ready=1 && break
+              fi
+              echo "try $try failed; waiting"
+              sleep 90
+            done
+            [ -n "$ready" ]
+            packaging/rpm/build.sh deps
+            packaging/rpm/build.sh out
+          '
       - uses: actions/upload-artifact@v7
         with: { name: '${{ matrix.name }}', path: out/* }
 
@@ -221,17 +228,17 @@ jobs:
   appimage:
     needs: qwen
     runs-on: ubuntu-latest
-    container: ghcr.io/archlinux/archlinux:latest
     steps:
-      - name: Install build dependencies
-        run: |
-          pacman -Syu --noconfirm --needed base-devel git cargo clang gettext wget patchelf strace xorg-server-xvfb \
-            gtk4 libadwaita pipewire lilv librsvg hicolor-icon-theme
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with: { name: qwen-x86_64, path: prebuilt }
       - name: Build the AppImage (glibc bundled, see packaging/appimage/build.sh)
-        run: packaging/appimage/build.sh "$PWD/out"
+        run: |
+          packaging/ci/in-image.sh archlinux '
+            pacman -Syu --noconfirm --needed base-devel git cargo clang gettext wget patchelf strace xorg-server-xvfb \
+              gtk4 libadwaita pipewire lilv librsvg hicolor-icon-theme
+            packaging/appimage/build.sh "$PWD/out"
+          '
       - uses: actions/upload-artifact@v7
         with: { name: appimage, path: out/*.AppImage }
 
@@ -240,26 +247,30 @@ jobs:
   appimage-old-system:
     needs: appimage
     runs-on: ubuntu-latest
-    container: public.ecr.aws/docker/library/ubuntu:22.04
     steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: packaging/ci }
       - uses: actions/download-artifact@v8
         with: { name: appimage, path: dist }
-      - name: Install a virtual display and some plugins
-        run: apt-get update && apt-get install -y --no-install-recommends xvfb xauth zam-plugins
       - name: Transmogrify starts on Ubuntu 22.04 and loads plugins
         run: |
-          chmod +x dist/*.AppImage
-          export APPIMAGE_EXTRACT_AND_RUN=1
-          dist/*.AppImage --version
-          dist/*.AppImage --check-qwen
-          dist/*.AppImage --list-plugins > plugins
-          wc -l plugins
-          grep '^LV2.*Zam' plugins | head -n 3
-          code=0
-          timeout 20 xvfb-run -a dist/*.AppImage > log 2>&1 || code=$?
-          cat log
-          # Still running when the timeout stopped it (124) means it started.
-          [ "$code" = 124 ]
+          packaging/ci/in-image.sh ubuntu:22.04 '
+            echo "::group::Install a virtual display and some plugins"
+            apt-get update && apt-get install -y --no-install-recommends xvfb xauth zam-plugins
+            echo "::endgroup::"
+            chmod +x dist/*.AppImage
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            dist/*.AppImage --version
+            dist/*.AppImage --check-qwen
+            dist/*.AppImage --list-plugins > plugins
+            wc -l plugins
+            grep "^LV2.*Zam" plugins | head -n 3
+            code=0
+            timeout 20 xvfb-run -a dist/*.AppImage > log 2>&1 || code=$?
+            cat log
+            # Still running when the timeout stopped it (124) means it started.
+            [ "$code" = 124 ]
+          '
 
   install:
     needs: [arch, deb, rpm]
@@ -267,20 +278,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { artifact: arch, image: 'ghcr.io/archlinux/archlinux:latest' }
-          - { artifact: deb, image: 'public.ecr.aws/docker/library/ubuntu:24.04' }
-          - { artifact: deb, image: 'public.ecr.aws/docker/library/debian:trixie' }
-          - { artifact: deb, image: 'public.ecr.aws/docker/library/ubuntu:rolling' }
-          - { artifact: fedora, image: 'registry.fedoraproject.org/fedora:43' }
-          - { artifact: fedora, image: 'registry.fedoraproject.org/fedora:latest' }
-          - { artifact: opensuse, image: 'registry.opensuse.org/opensuse/tumbleweed:latest' }
-    name: install (${{ matrix.image }})
+          - { artifact: arch, system: 'archlinux' }
+          - { artifact: deb, system: 'ubuntu:24.04' }
+          - { artifact: deb, system: 'debian:trixie' }
+          - { artifact: deb, system: 'ubuntu:rolling' }
+          - { artifact: fedora, system: 'fedora:43' }
+          - { artifact: fedora, system: 'fedora:latest' }
+          - { artifact: opensuse, system: 'opensuse-tumbleweed' }
+    name: install (${{ matrix.system }})
     runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@v7
         with: { sparse-checkout: packaging/ci }
       - uses: actions/download-artifact@v8
         with: { name: '${{ matrix.artifact }}', path: dist }
       - name: Install and run
-        run: sh packaging/ci/install-test.sh dist
+        run: packaging/ci/in-image.sh ${{ matrix.system }} 'sh packaging/ci/install-test.sh dist'
