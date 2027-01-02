@@ -232,12 +232,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with: { name: qwen-x86_64, path: prebuilt }
+      # (the AppImage tools look up their packages on GitHub's API, which
+      # refuses runners that ask without a token: "rate limit exceeded")
       - name: Build the AppImage (glibc bundled, see packaging/appimage/build.sh)
         run: |
           packaging/ci/in-image.sh archlinux '
             pacman -Syu --noconfirm --needed base-devel git cargo clang gettext wget patchelf strace xorg-server-xvfb \
               gtk4 libadwaita pipewire lilv librsvg hicolor-icon-theme
-            packaging/appimage/build.sh "$PWD/out"
+            GITHUB_TOKEN=${{ github.token }} packaging/appimage/build.sh "$PWD/out"
           '
       - uses: actions/upload-artifact@v7
         with: { name: appimage, path: out/*.AppImage }
